@@ -93,12 +93,30 @@
 		<div class="flex flex-wrap items-start justify-between gap-3">
 			<div class="flex items-start gap-3">
 				<div class="relative h-12 w-12 shrink-0" aria-hidden="true">
-					{#if isLimitHit}
-						<span class="gauge-limit-pulse"></span>
-					{:else if isActive5m}
+					{#if !isLimitHit && isActive5m}
 						<span class="gauge-active-orbit"></span>
 					{/if}
-					<svg viewBox="0 0 44 44" class="relative h-12 w-12 -rotate-90">
+					<svg viewBox="0 0 44 44" class="relative h-12 w-12 -rotate-90 overflow-visible">
+						{#if isLimitHit}
+							<circle
+								cx="22"
+								cy="22"
+								r="20.5"
+								fill="none"
+								stroke="var(--destructive)"
+								stroke-width="1.5"
+								class="gauge-limit-halo"
+							/>
+							<circle
+								cx="22"
+								cy="22"
+								r="20"
+								fill="none"
+								stroke="var(--destructive)"
+								stroke-width="1.5"
+								class="gauge-limit-ripple"
+							/>
+						{/if}
 						<circle
 							cx="22"
 							cy="22"

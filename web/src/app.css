@@ -490,18 +490,28 @@ dialog::backdrop {
 	}
 }
 
-@keyframes limit-ring-pulse {
+@keyframes limit-ripple {
 	0% {
 		transform: scale(1);
-		opacity: 0.48;
+		opacity: 0.58;
 	}
-	70% {
-		transform: scale(1.24);
+	75% {
+		transform: scale(1.22);
 		opacity: 0;
 	}
 	100% {
-		transform: scale(1.24);
+		transform: scale(1.22);
 		opacity: 0;
+	}
+}
+
+@keyframes limit-halo-breathe {
+	0%,
+	100% {
+		opacity: 0.14;
+	}
+	50% {
+		opacity: 0.36;
 	}
 }
 
@@ -566,10 +576,10 @@ dialog::backdrop {
 	will-change: transform;
 }
 
-/* Active last-5m spinning "tire/burner" ring around radial quota gauge */
+/* Active last-5m spinning "tire/burner" ring hugging the SVG radial gauge */
 .gauge-active-orbit {
 	position: absolute;
-	inset: -3px;
+	inset: 0;
 	border-radius: 9999px;
 	background: conic-gradient(
 		from 0deg,
@@ -604,13 +614,15 @@ dialog::backdrop {
 	will-change: opacity;
 }
 
-.gauge-limit-pulse {
-	position: absolute;
-	inset: -2px;
-	border-radius: 9999px;
-	border: 1.5px solid color-mix(in srgb, var(--destructive) 75%, transparent);
-	animation: limit-ring-pulse 2.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
-	pointer-events: none;
+.gauge-limit-halo {
+	animation: limit-halo-breathe 2.4s ease-in-out infinite;
+	will-change: opacity;
+}
+
+.gauge-limit-ripple {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation: limit-ripple 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 	will-change: transform, opacity;
 }
 
@@ -684,14 +696,15 @@ dialog::backdrop {
 	.buffer-ring,
 	.gauge-active-orbit,
 	.card-limit-hit::before,
-	.gauge-limit-pulse,
+	.gauge-limit-halo,
+	.gauge-limit-ripple,
 	.progress-active-sheen::after,
 	.progress-limit-hit::after,
 	.loading-shimmer::after {
 		animation: none;
 	}
 	.live-dot-ring,
-	.gauge-limit-pulse {
+	.gauge-limit-ripple {
 		opacity: 0;
 	}
 	.modern-select::picker(select),

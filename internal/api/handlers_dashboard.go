@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Idanbot/ai-tracker/internal/analytics"
+	"github.com/Idanbot/ai-tracker/internal/config"
 	"github.com/Idanbot/ai-tracker/internal/store"
 )
 
@@ -47,19 +48,26 @@ type DashboardBucketView struct {
 
 // AccountHistoryView exposes provider account-wide lifetime totals alongside period reconciliation.
 type AccountHistoryView struct {
-	Provider              string `json:"provider"`
-	DisplayName           string `json:"display_name"`
-	LifetimeTokens        int64  `json:"lifetime_tokens"`
-	PeakDailyTokens       int64  `json:"peak_daily_tokens"`
-	LongestTurnSec        int64  `json:"longest_turn_sec"`
-	CurrentStreakDays     int    `json:"current_streak_days"`
-	LongestStreakDays     int    `json:"longest_streak_days"`
-	EarliestDate          string `json:"earliest_date"`
-	LatestDate            string `json:"latest_date"`
-	ActiveDays            int    `json:"active_days"`
-	PeriodAccountTokens   int64  `json:"period_account_tokens"`
-	PeriodLocalTokens     int64  `json:"period_local_tokens"`
-	PeriodUntrackedTokens int64  `json:"period_untracked_tokens"`
+	Provider              string   `json:"provider"`
+	DisplayName           string   `json:"display_name"`
+	CoverageSource        string   `json:"coverage_source"` // combined | official_rpc | local_history
+	LifetimeTokens        int64    `json:"lifetime_tokens"`
+	PeakDailyTokens       int64    `json:"peak_daily_tokens"`
+	PeakDate              string   `json:"peak_date,omitempty"`
+	AvgDailyTokens        int64    `json:"avg_daily_tokens"`
+	LongestTurnSec        int64    `json:"longest_turn_sec"`
+	CurrentStreakDays     int      `json:"current_streak_days"`
+	LongestStreakDays     int      `json:"longest_streak_days"`
+	EarliestDate          string   `json:"earliest_date"`
+	LatestDate            string   `json:"latest_date"`
+	ActiveDays            int      `json:"active_days"`
+	SessionsCount         int      `json:"sessions_count"`
+	EventsCount           int      `json:"events_count"`
+	CacheHitRatio         float64  `json:"cache_hit_ratio"`
+	Clients               []string `json:"clients,omitempty"`
+	PeriodAccountTokens   int64    `json:"period_account_tokens"`
+	PeriodLocalTokens     int64    `json:"period_local_tokens"`
+	PeriodUntrackedTokens int64    `json:"period_untracked_tokens"`
 }
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -387,42 +395,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	if !isAll {
 		sinceDate = since.Format("2006-01-02")
 	}
-	accountHistory := []AccountHistoryView{}
-	if summaries, err := s.store.ListProviderAccountSummaries(); err == nil {
-		for _, sum := range summaries {
-			pc := cfg.Providers[sum.Provider]
-			display := pc.DisplayName
-			if display == "" {
-				display = sum.Provider
-			}
-			var periodAcct int64
-			if daily, derr := s.store.ListProviderDailyTotals(sum.Provider, sinceDate); derr == nil {
-				for _, d := range daily {
-					periodAcct += d.Tokens
-				}
-			}
-			periodLocal, _ := s.store.SumLocalTokensSince(sum.Provider, since)
-			untracked := periodAcct - periodLocal
-			if untracked < 0 {
-				untracked = 0
-			}
-			accountHistory = append(accountHistory, AccountHistoryView{
-				Provider:              sum.Provider,
-				DisplayName:           display,
-				LifetimeTokens:        sum.LifetimeTokens,
-				PeakDailyTokens:       sum.PeakDailyTokens,
-				LongestTurnSec:        sum.LongestTurnSec,
-				CurrentStreakDays:     sum.CurrentStreakDays,
-				LongestStreakDays:     sum.LongestStreakDays,
-				EarliestDate:          sum.EarliestDate,
-				LatestDate:            sum.LatestDate,
-				ActiveDays:            sum.ActiveDays,
-				PeriodAccountTokens:   periodAcct,
-				PeriodLocalTokens:     periodLocal,
-				PeriodUntrackedTokens: untracked,
-			})
-		}
-	}
+	accountHistory := buildAccountHistory(cfg, s.store, since, sinceDate, now)
 
 	billingSummary := analytics.ComputeBillingSummary(cfg, plans, now)
 
@@ -445,4 +418,248 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		"billing_plans":            plans,
 		"billing_summary":          billingSummary,
 	})
+}
+
+func buildAccountHistory(cfg *config.Config, st *store.Store, since time.Time, sinceDate string, now time.Time) []AccountHistoryView {
+	summaries, _ := st.ListProviderAccountSummaries()
+	summaryByProv := map[string]store.ProviderAccountSummary{}
+	for _, sum := range summaries {
+		summaryByProv[sum.Provider] = sum
+	}
+	localStats, _ := st.ListLocalHistoricStats(now)
+
+	provSet := map[string]bool{}
+	for p := range summaryByProv {
+		provSet[p] = true
+	}
+	for p := range localStats {
+		provSet[p] = true
+	}
+	var providers []string
+	for p := range provSet {
+		providers = append(providers, p)
+	}
+	sort.Strings(providers)
+
+	var perProv []AccountHistoryView
+	combinedDaily := map[string]int64{}
+	clientSet := map[string]bool{}
+	var combLifetime, combPeriodAcct, combPeriodLocal, combLongestTurn int64
+	var combSessions, combEvents int
+	var combIn, combCached int64
+	var combEarliest, combLatest string
+
+	for _, prov := range providers {
+		pc := cfg.Providers[prov]
+		display := pc.DisplayName
+		if display == "" {
+			display = prov
+		}
+		ls := localStats[prov]
+		periodLocal, _ := st.SumLocalTokensSince(prov, since)
+		cacheRatio := 0.0
+		if ls.InputTokens+ls.CachedTokens > 0 {
+			cacheRatio = float64(ls.CachedTokens) / float64(ls.InputTokens+ls.CachedTokens)
+		}
+		combSessions += ls.SessionsCount
+		combEvents += ls.EventsCount
+		combIn += ls.InputTokens
+		combCached += ls.CachedTokens
+		combPeriodLocal += periodLocal
+		for _, cl := range ls.Clients {
+			clientSet[cl] = true
+		}
+
+		if sum, hasRPC := summaryByProv[prov]; hasRPC {
+			acctDaily, _ := st.ListProviderDailyTotals(prov, "")
+			acctMap := map[string]int64{}
+			var periodAcct int64
+			peakDate := ls.PeakDate
+			var peakTok int64 = sum.PeakDailyTokens
+			for _, d := range acctDaily {
+				if d.Tokens <= 0 {
+					continue
+				}
+				acctMap[d.Date] += d.Tokens
+				if sinceDate == "" || d.Date >= sinceDate {
+					periodAcct += d.Tokens
+				}
+				if d.Tokens >= peakTok {
+					peakTok = d.Tokens
+					peakDate = d.Date
+				}
+			}
+			// Merge deduped daily totals into combined map (max of official RPC vs local per day).
+			dayUnion := map[string]bool{}
+			for d := range acctMap {
+				dayUnion[d] = true
+			}
+			for d := range ls.DailyTotals {
+				dayUnion[d] = true
+			}
+			for d := range dayUnion {
+				v := acctMap[d]
+				if ls.DailyTotals[d] > v {
+					v = ls.DailyTotals[d]
+				}
+				combinedDaily[d] += v
+			}
+
+			lifetime := sum.LifetimeTokens
+			if ls.LifetimeTokens > lifetime {
+				lifetime = ls.LifetimeTokens
+			}
+			untracked := periodAcct - periodLocal
+			if untracked < 0 {
+				untracked = 0
+			}
+			activeDays := sum.ActiveDays
+			if ls.ActiveDays > activeDays {
+				activeDays = ls.ActiveDays
+			}
+			var avgDaily int64
+			if activeDays > 0 {
+				avgDaily = lifetime / int64(activeDays)
+			}
+			earliest := sum.EarliestDate
+			if earliest == "" || (ls.EarliestDate != "" && ls.EarliestDate < earliest) {
+				earliest = ls.EarliestDate
+			}
+			latest := sum.LatestDate
+			if latest == "" || (ls.LatestDate != "" && ls.LatestDate > latest) {
+				latest = ls.LatestDate
+			}
+			combLifetime += lifetime
+			combPeriodAcct += periodAcct
+			if sum.LongestTurnSec > combLongestTurn {
+				combLongestTurn = sum.LongestTurnSec
+			}
+			if earliest != "" && (combEarliest == "" || earliest < combEarliest) {
+				combEarliest = earliest
+			}
+			if latest != "" && (combLatest == "" || latest > combLatest) {
+				combLatest = latest
+			}
+
+			perProv = append(perProv, AccountHistoryView{
+				Provider:              prov,
+				DisplayName:           display,
+				CoverageSource:        "official_rpc",
+				LifetimeTokens:        lifetime,
+				PeakDailyTokens:       peakTok,
+				PeakDate:              peakDate,
+				AvgDailyTokens:        avgDaily,
+				LongestTurnSec:        sum.LongestTurnSec,
+				CurrentStreakDays:     sum.CurrentStreakDays,
+				LongestStreakDays:     sum.LongestStreakDays,
+				EarliestDate:          earliest,
+				LatestDate:            latest,
+				ActiveDays:            activeDays,
+				SessionsCount:         ls.SessionsCount,
+				EventsCount:           ls.EventsCount,
+				CacheHitRatio:         cacheRatio,
+				Clients:               ls.Clients,
+				PeriodAccountTokens:   periodAcct,
+				PeriodLocalTokens:     periodLocal,
+				PeriodUntrackedTokens: untracked,
+			})
+			continue
+		}
+
+		for d, tok := range ls.DailyTotals {
+			combinedDaily[d] += tok
+		}
+		var avgDaily int64
+		if ls.ActiveDays > 0 {
+			avgDaily = ls.LifetimeTokens / int64(ls.ActiveDays)
+		}
+		combLifetime += ls.LifetimeTokens
+		combPeriodAcct += periodLocal
+		if ls.EarliestDate != "" && (combEarliest == "" || ls.EarliestDate < combEarliest) {
+			combEarliest = ls.EarliestDate
+		}
+		if ls.LatestDate != "" && (combLatest == "" || ls.LatestDate > combLatest) {
+			combLatest = ls.LatestDate
+		}
+		perProv = append(perProv, AccountHistoryView{
+			Provider:            prov,
+			DisplayName:         display,
+			CoverageSource:      "local_history",
+			LifetimeTokens:      ls.LifetimeTokens,
+			PeakDailyTokens:     ls.PeakDailyTokens,
+			PeakDate:            ls.PeakDate,
+			AvgDailyTokens:      avgDaily,
+			CurrentStreakDays:   ls.CurrentStreakDays,
+			LongestStreakDays:   ls.LongestStreakDays,
+			EarliestDate:        ls.EarliestDate,
+			LatestDate:          ls.LatestDate,
+			ActiveDays:          ls.ActiveDays,
+			SessionsCount:       ls.SessionsCount,
+			EventsCount:         ls.EventsCount,
+			CacheHitRatio:       cacheRatio,
+			Clients:             ls.Clients,
+			PeriodAccountTokens: periodLocal,
+			PeriodLocalTokens:   periodLocal,
+		})
+	}
+
+	out := make([]AccountHistoryView, 0, len(perProv)+1)
+	if len(perProv) >= 2 {
+		var dates []string
+		var combPeak int64
+		var combPeakDate string
+		for d, tok := range combinedDaily {
+			if tok <= 0 {
+				continue
+			}
+			dates = append(dates, d)
+			if tok >= combPeak {
+				combPeak = tok
+				combPeakDate = d
+			}
+		}
+		sort.Strings(dates)
+		curStr, bestStr := store.ComputeDateStreaks(dates, now.UTC().Format("2006-01-02"))
+		var clients []string
+		for cl := range clientSet {
+			clients = append(clients, cl)
+		}
+		sort.Strings(clients)
+		var combAvg int64
+		if len(dates) > 0 {
+			combAvg = combLifetime / int64(len(dates))
+		}
+		combCacheRatio := 0.0
+		if combIn+combCached > 0 {
+			combCacheRatio = float64(combCached) / float64(combIn+combCached)
+		}
+		combUntracked := combPeriodAcct - combPeriodLocal
+		if combUntracked < 0 {
+			combUntracked = 0
+		}
+		out = append(out, AccountHistoryView{
+			Provider:              "all",
+			DisplayName:           "All Providers Combined",
+			CoverageSource:        "combined",
+			LifetimeTokens:        combLifetime,
+			PeakDailyTokens:       combPeak,
+			PeakDate:              combPeakDate,
+			AvgDailyTokens:        combAvg,
+			LongestTurnSec:        combLongestTurn,
+			CurrentStreakDays:     curStr,
+			LongestStreakDays:     bestStr,
+			EarliestDate:          combEarliest,
+			LatestDate:            combLatest,
+			ActiveDays:            len(dates),
+			SessionsCount:         combSessions,
+			EventsCount:           combEvents,
+			CacheHitRatio:         combCacheRatio,
+			Clients:               clients,
+			PeriodAccountTokens:   combPeriodAcct,
+			PeriodLocalTokens:     combPeriodLocal,
+			PeriodUntrackedTokens: combUntracked,
+		})
+	}
+	out = append(out, perProv...)
+	return out
 }

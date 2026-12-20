@@ -80,8 +80,13 @@ func TestAPIAuthDashboardCalibrateAndSettings(t *testing.T) {
 	if len(dash["unpriced_observed_models"].([]any)) == 0 {
 		t.Fatalf("expected unpriced_observed_models populated, got %+v", dash["unpriced_observed_models"])
 	}
-	if len(dash["account_history"].([]any)) != 1 {
-		t.Fatalf("expected account_history populated, got %+v", dash["account_history"])
+	ahList := dash["account_history"].([]any)
+	if len(ahList) < 4 {
+		t.Fatalf("expected combined + 3 provider account_history cards, got %d: %+v", len(ahList), ahList)
+	}
+	firstAH := ahList[0].(map[string]any)
+	if firstAH["coverage_source"] != "combined" || firstAH["provider"] != "all" {
+		t.Fatalf("expected first account_history card to be combined/all, got %+v", firstAH)
 	}
 
 	// range=all returns range_label="all" and includes historic data

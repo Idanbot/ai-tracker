@@ -219,3 +219,22 @@ type ProviderAllTimeTotals struct {
 	CachedToks  int64   `json:"cached_tokens"`
 	APIUSD      float64 `json:"api_usd"`
 }
+
+// ProviderLocalHistoricStats aggregates all-time local usage_events metrics for a provider.
+type ProviderLocalHistoricStats struct {
+	Provider          string
+	LifetimeTokens    int64
+	PeakDailyTokens   int64
+	PeakDate          string
+	EarliestDate      string
+	LatestDate        string
+	ActiveDays        int
+	CurrentStreakDays int
+	LongestStreakDays int
+	SessionsCount     int
+	EventsCount       int
+	InputTokens       int64
+	CachedTokens      int64
+	Clients           []string
+	DailyTotals       map[string]int64
+}

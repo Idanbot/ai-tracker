@@ -170,14 +170,21 @@ export interface UnpricedModel {
 export interface AccountHistoryView {
 	provider: string;
 	display_name: string;
+	coverage_source?: 'combined' | 'official_rpc' | 'local_history';
 	lifetime_tokens: number;
 	peak_daily_tokens: number;
+	peak_date?: string;
+	avg_daily_tokens?: number;
 	longest_turn_sec: number;
 	current_streak_days: number;
 	longest_streak_days: number;
 	earliest_date: string;
 	latest_date: string;
 	active_days: number;
+	sessions_count?: number;
+	events_count?: number;
+	cache_hit_ratio?: number;
+	clients?: string[];
 	period_account_tokens: number;
 	period_local_tokens: number;
 	period_untracked_tokens: number;

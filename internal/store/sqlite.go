@@ -1396,6 +1396,182 @@ func (s *Store) TotalEventsAndTokensByProvider() (map[string]ProviderAllTimeTota
 	return out, rows.Err()
 }
 
+// ComputeDateStreaks returns (current, longest) consecutive UTC day streaks given YYYY-MM-DD dates.
+// Current streak counts consecutive active days ending on today or yesterday (UTC).
+func ComputeDateStreaks(dates []string, today string) (current, longest int) {
+	if len(dates) == 0 {
+		return 0, 0
+	}
+	daySet := make(map[string]bool, len(dates))
+	var parsed []time.Time
+	for _, ds := range dates {
+		if ds == "" || daySet[ds] {
+			continue
+		}
+		t, err := time.Parse("2006-01-02", ds)
+		if err != nil {
+			continue
+		}
+		daySet[ds] = true
+		parsed = append(parsed, t.UTC())
+	}
+	if len(parsed) == 0 {
+		return 0, 0
+	}
+	// Sort ascending
+	for i := 1; i < len(parsed); i++ {
+		for j := i; j > 0 && parsed[j].Before(parsed[j-1]); j-- {
+			parsed[j], parsed[j-1] = parsed[j-1], parsed[j]
+		}
+	}
+	run := 1
+	longest = 1
+	for i := 1; i < len(parsed); i++ {
+		diff := int(parsed[i].Sub(parsed[i-1]).Hours() / 24.0)
+		if diff == 1 {
+			run++
+			if run > longest {
+				longest = run
+			}
+		} else if diff > 1 {
+			run = 1
+		}
+	}
+
+	todayTime, err := time.Parse("2006-01-02", today)
+	if err != nil {
+		todayTime = time.Now().UTC().Truncate(24 * time.Hour)
+	}
+	anchor := todayTime
+	if !daySet[anchor.Format("2006-01-02")] {
+		yest := anchor.AddDate(0, 0, -1)
+		if !daySet[yest.Format("2006-01-02")] {
+			return 0, longest
+		}
+		anchor = yest
+	}
+	for daySet[anchor.Format("2006-01-02")] {
+		current++
+		anchor = anchor.AddDate(0, 0, -1)
+	}
+	return current, longest
+}
+
+// ListLocalHistoricStats returns all-time local usage aggregates per provider, including streaks and client apps.
+func (s *Store) ListLocalHistoricStats(now time.Time) (map[string]ProviderLocalHistoricStats, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := map[string]ProviderLocalHistoricStats{}
+
+	rows, err := s.db.Query(`
+		SELECT provider,
+		       strftime('%Y-%m-%d', ts, 'unixepoch') AS day,
+		       COALESCE(SUM(input_tokens + cached_input_tokens + output_tokens + reasoning_tokens), 0)
+		FROM usage_events
+		GROUP BY provider, day
+		ORDER BY provider ASC, day ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	datesByProv := map[string][]string{}
+	for rows.Next() {
+		var prov, day string
+		var toks int64
+		if err := rows.Scan(&prov, &day, &toks); err != nil {
+			return nil, err
+		}
+		if toks <= 0 || day == "" {
+			continue
+		}
+		st := out[prov]
+		if st.DailyTotals == nil {
+			st.Provider = prov
+			st.DailyTotals = map[string]int64{}
+		}
+		st.DailyTotals[day] += toks
+		st.LifetimeTokens += toks
+		if st.EarliestDate == "" || day < st.EarliestDate {
+			st.EarliestDate = day
+		}
+		if st.LatestDate == "" || day > st.LatestDate {
+			st.LatestDate = day
+		}
+		if toks >= st.PeakDailyTokens {
+			st.PeakDailyTokens = toks
+			st.PeakDate = day
+		}
+		st.ActiveDays++
+		datesByProv[prov] = append(datesByProv[prov], day)
+		out[prov] = st
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	todayStr := now.UTC().Format("2006-01-02")
+	for prov, st := range out {
+		cur, best := ComputeDateStreaks(datesByProv[prov], todayStr)
+		st.CurrentStreakDays = cur
+		st.LongestStreakDays = best
+		out[prov] = st
+	}
+
+	metaRows, err := s.db.Query(`
+		SELECT provider,
+		       COUNT(*),
+		       COUNT(DISTINCT CASE WHEN session_id != '' THEN session_id END),
+		       COALESCE(SUM(input_tokens), 0),
+		       COALESCE(SUM(cached_input_tokens), 0)
+		FROM usage_events
+		GROUP BY provider`)
+	if err != nil {
+		return nil, err
+	}
+	defer metaRows.Close()
+	for metaRows.Next() {
+		var prov string
+		var evCnt, sessCnt int
+		var inTok, cacheTok int64
+		if err := metaRows.Scan(&prov, &evCnt, &sessCnt, &inTok, &cacheTok); err != nil {
+			return nil, err
+		}
+		st := out[prov]
+		st.Provider = prov
+		st.EventsCount = evCnt
+		st.SessionsCount = sessCnt
+		st.InputTokens = inTok
+		st.CachedTokens = cacheTok
+		out[prov] = st
+	}
+	if err := metaRows.Err(); err != nil {
+		return nil, err
+	}
+
+	clRows, err := s.db.Query(`
+		SELECT provider, client_app
+		FROM usage_events
+		WHERE client_app != ''
+		GROUP BY provider, client_app
+		ORDER BY provider ASC, client_app ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer clRows.Close()
+	for clRows.Next() {
+		var prov, cl string
+		if err := clRows.Scan(&prov, &cl); err != nil {
+			return nil, err
+		}
+		st := out[prov]
+		st.Clients = append(st.Clients, cl)
+		out[prov] = st
+	}
+	return out, clRows.Err()
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }

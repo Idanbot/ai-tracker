@@ -391,50 +391,101 @@
 
 	{#if accountHistory.length > 0}
 		<div class="space-y-3 pt-2">
-			<h3 class="text-sm font-semibold text-foreground">Account-Wide Historic Coverage</h3>
-			<p class="text-xs text-muted-foreground">
-				Official account-wide daily totals stored separately so local per-model/effort counts are never double-counted.
-			</p>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div>
+					<h3 class="text-sm font-semibold text-foreground">Account-Wide Historic Coverage</h3>
+					<p class="text-xs text-muted-foreground">
+						Official RPC account totals combined with local session history across every active provider — zero double-counting.
+					</p>
+				</div>
+				<Badge variant="outline">{accountHistory.length} cards</Badge>
+			</div>
 			<div class="grid gap-4 md:grid-cols-2">
 				{#each accountHistory as ah (ah.provider)}
-					<Card class="space-y-3 p-4">
-						<div class="flex flex-wrap items-center justify-between gap-2">
-							<h4 class="text-sm font-semibold text-foreground">{ah.display_name}</h4>
-							<Badge variant="info">{ah.earliest_date || '—'} → {ah.latest_date || '—'}</Badge>
+					<Card
+						class={`flex flex-col justify-between gap-3 p-4 ${
+							ah.coverage_source === 'combined' ? 'border-ring/50 bg-card' : ''
+						}`}
+					>
+						<div class="space-y-3">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<div class="flex flex-wrap items-center gap-2">
+									<h4 class="text-sm font-semibold text-foreground">{ah.display_name}</h4>
+									<Badge
+										variant={ah.coverage_source === 'combined'
+											? 'success'
+											: ah.coverage_source === 'official_rpc'
+												? 'info'
+												: 'outline'}
+									>
+										{ah.coverage_source === 'combined'
+											? 'All Providers'
+											: ah.coverage_source === 'official_rpc'
+												? 'Official RPC'
+												: 'Local History'}
+									</Badge>
+								</div>
+								<Badge variant="outline">{ah.earliest_date || '—'} → {ah.latest_date || '—'}</Badge>
+							</div>
+							<div class="grid gap-2.5 text-xs tabular-nums sm:grid-cols-2 lg:grid-cols-4">
+								<div class="rounded-xl border border-border bg-surface p-2.5">
+									<div class="text-muted-foreground">Lifetime</div>
+									<div class="mt-0.5 text-base font-semibold text-foreground">
+										{formatTokens(ah.lifetime_tokens)}
+									</div>
+								</div>
+								<div class="rounded-xl border border-border bg-surface p-2.5">
+									<div class="text-muted-foreground">Peak day</div>
+									<div class="mt-0.5 text-base font-semibold text-accent">
+										{formatTokens(ah.peak_daily_tokens)}
+									</div>
+									{#if ah.peak_date}
+										<div class="text-[10px] text-muted-foreground">{ah.peak_date}</div>
+									{/if}
+								</div>
+								<div class="rounded-xl border border-border bg-surface p-2.5">
+									<div class="text-muted-foreground">Streak / Active</div>
+									<div class="mt-0.5 text-base font-semibold text-foreground">
+										{ah.current_streak_days}d
+									</div>
+									<div class="text-[10px] text-muted-foreground">
+										best {ah.longest_streak_days}d · {ah.active_days}d
+									</div>
+								</div>
+								<div class="rounded-xl border border-border bg-surface p-2.5">
+									<div class="text-muted-foreground">Avg/d · Sessions</div>
+									<div class="mt-0.5 text-base font-semibold text-foreground">
+										{formatTokens(ah.avg_daily_tokens ?? 0)}
+									</div>
+									<div class="text-[10px] text-muted-foreground">
+										{ah.sessions_count ?? 0} sess · {((ah.cache_hit_ratio ?? 0) * 100).toFixed(0)}% cache
+									</div>
+								</div>
+							</div>
 						</div>
-						<div class="grid gap-3 text-xs tabular-nums sm:grid-cols-3">
-							<div class="rounded-xl border border-border bg-surface p-2.5">
-								<div class="text-muted-foreground">Lifetime tokens</div>
-								<div class="mt-0.5 text-base font-semibold text-foreground">
-									{formatTokens(ah.lifetime_tokens)}
-								</div>
+						<div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5 text-xs tabular-nums text-muted-foreground">
+							<div class="flex flex-wrap items-center gap-1.5">
+								<span>
+									Period ({rangeLabel}):
+									<strong class="text-foreground">{formatTokens(ah.period_local_tokens)}</strong> local
+									{#if ah.coverage_source !== 'local_history'}
+										vs <strong class="text-foreground">{formatTokens(ah.period_account_tokens)}</strong> account
+									{/if}
+								</span>
+								{#if ah.period_untracked_tokens > 0}
+									<Badge variant="warning">
+										{formatTokens(ah.period_untracked_tokens)} other devices / web
+									</Badge>
+								{/if}
 							</div>
-							<div class="rounded-xl border border-border bg-surface p-2.5">
-								<div class="text-muted-foreground">Peak day</div>
-								<div class="mt-0.5 text-base font-semibold text-accent">
-									{formatTokens(ah.peak_daily_tokens)}
+							{#if (ah.clients ?? []).length > 0}
+								<div class="flex flex-wrap gap-1">
+									{#each ah.clients ?? [] as cl (cl)}
+										<span class="rounded-md border border-border bg-surface px-1.5 py-0.5 text-[10px] text-muted-foreground">
+											{cl}
+										</span>
+									{/each}
 								</div>
-							</div>
-							<div class="rounded-xl border border-border bg-surface p-2.5">
-								<div class="text-muted-foreground">Streak / Active</div>
-								<div class="mt-0.5 text-base font-semibold text-foreground">
-									{ah.current_streak_days}d
-									<span class="text-xs font-normal text-muted-foreground">
-										(best {ah.longest_streak_days}d · {ah.active_days}d)
-									</span>
-								</div>
-							</div>
-						</div>
-						<div class="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums text-muted-foreground">
-							<span>
-								Period ({rangeLabel}):
-								<strong class="text-foreground">{formatTokens(ah.period_local_tokens)}</strong> local vs
-								<strong class="text-foreground">{formatTokens(ah.period_account_tokens)}</strong> account-wide
-							</span>
-							{#if ah.period_untracked_tokens > 0}
-								<Badge variant="warning">
-									{formatTokens(ah.period_untracked_tokens)} other devices / web
-								</Badge>
 							{/if}
 						</div>
 					</Card>

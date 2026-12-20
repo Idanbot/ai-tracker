@@ -240,4 +240,18 @@ func TestStoreIdempotentUsageAndSnapshots(t *testing.T) {
 	if err != nil || allTotals["codex"].TotalTokens != 14500 || allTotals["codex"].TotalEvents != 1 {
 		t.Fatalf("unexpected all-time totals: %+v err=%v", allTotals, err)
 	}
+
+	// Streak helper & local historic stats
+	cur, best := ComputeDateStreaks([]string{"2026-12-10", "2026-12-11", "2026-12-12", "2026-12-18", "2026-12-19"}, "2026-12-20")
+	if cur != 2 || best != 3 {
+		t.Fatalf("expected streak cur=2 best=3, got cur=%d best=%d", cur, best)
+	}
+	curBroken, bestBroken := ComputeDateStreaks([]string{"2026-12-10", "2026-12-11"}, "2026-12-20")
+	if curBroken != 0 || bestBroken != 2 {
+		t.Fatalf("expected broken streak cur=0 best=2, got cur=%d best=%d", curBroken, bestBroken)
+	}
+	localHist, err := s.ListLocalHistoricStats(now)
+	if err != nil || localHist["codex"].LifetimeTokens != 14500 || localHist["codex"].SessionsCount != 1 || localHist["codex"].ActiveDays != 1 || len(localHist["codex"].Clients) != 1 {
+		t.Fatalf("unexpected local historic stats: %+v err=%v", localHist["codex"], err)
+	}
 }
