@@ -71,6 +71,15 @@ func NewScheduler(s *store.Store, getConfig func() *config.Config, pollers []Pol
 	}
 }
 
+// EffectivePollingConfig returns cfg.Polling with any per-provider poll_interval_minutes override applied.
+func EffectivePollingConfig(cfg *config.Config, provider string) config.PollingConfig {
+	pc := cfg.Polling
+	if prov, ok := cfg.Providers[provider]; ok && prov.PollIntervalMinutes > 0 {
+		pc.IntervalMinutes = prov.PollIntervalMinutes
+	}
+	return pc
+}
+
 // NextPollTime returns the next poll time: now + interval + uniform jitter in [jitterMin, jitterMax].
 // If wakingHoursOnly is true and the computed time falls outside activeHours, it advances to the
 // start of the next active window plus jitter so polls never fire on :00.
@@ -212,7 +221,7 @@ func (sc *Scheduler) PollOnce(ctx context.Context, provider string, manual bool)
 			combined.WeeklyResetDetected = combined.WeeklyResetDetected || rec.WeeklyResetDetected
 		}
 		// Schedule a verification poll shortly after the earliest upcoming reset.
-		sc.maybeSchedulePostReset(provider, snap, now, cfg.Polling)
+		sc.maybeSchedulePostReset(provider, snap, now, EffectivePollingConfig(cfg, provider))
 	}
 
 	if sc.onEvent != nil {
@@ -306,6 +315,40 @@ func (sc *Scheduler) Run(ctx context.Context) {
 	}
 }
 
+// Reschedule recalculates due times after runtime settings change, shortening waits
+// when a poll interval decreases and scheduling newly enabled providers immediately.
+func (sc *Scheduler) Reschedule() {
+	cfg := sc.getConfig()
+	loc := cfg.Location()
+	now := sc.clock.Now().UTC()
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	for name := range sc.pollers {
+		pc, ok := cfg.Providers[name]
+		if !ok || !pc.Enabled {
+			delete(sc.nextDue, name)
+			continue
+		}
+		eff := EffectivePollingConfig(cfg, name)
+		candidate := sc.NextPollTime(now, eff, cfg.ActiveHours, loc)
+		cur, exists := sc.nextDue[name]
+		if !exists || candidate.Before(cur) {
+			sc.nextDue[name] = candidate
+		}
+	}
+}
+
+// NextPollTimes returns a thread-safe snapshot of scheduled next poll timestamps by provider.
+func (sc *Scheduler) NextPollTimes() map[string]time.Time {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	out := make(map[string]time.Time, len(sc.nextDue))
+	for k, v := range sc.nextDue {
+		out[k] = v
+	}
+	return out
+}
+
 // Tick checks every enabled provider and polls any whose jittered due time has passed.
 func (sc *Scheduler) Tick(ctx context.Context) {
 	cfg := sc.getConfig()
@@ -317,6 +360,7 @@ func (sc *Scheduler) Tick(ctx context.Context) {
 		if !ok || !pc.Enabled {
 			continue
 		}
+		eff := EffectivePollingConfig(cfg, name)
 		sc.mu.Lock()
 		due, exists := sc.nextDue[name]
 		sc.mu.Unlock()
@@ -326,15 +370,15 @@ func (sc *Scheduler) Tick(ctx context.Context) {
 		if now.Before(due) {
 			continue
 		}
-		if cfg.Polling.WakingHoursOnly && !cfg.ActiveHours.Contains(now, loc) {
-			next := sc.NextPollTime(now, cfg.Polling, cfg.ActiveHours, loc)
+		if eff.WakingHoursOnly && !cfg.ActiveHours.Contains(now, loc) {
+			next := sc.NextPollTime(now, eff, cfg.ActiveHours, loc)
 			sc.mu.Lock()
 			sc.nextDue[name] = next
 			sc.mu.Unlock()
 			continue
 		}
 		_, _ = sc.PollOnce(ctx, name, false)
-		next := sc.NextPollTime(now, cfg.Polling, cfg.ActiveHours, loc)
+		next := sc.NextPollTime(now, eff, cfg.ActiveHours, loc)
 		sc.mu.Lock()
 		sc.nextDue[name] = next
 		sc.mu.Unlock()

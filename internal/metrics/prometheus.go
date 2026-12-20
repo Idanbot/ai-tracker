@@ -279,6 +279,7 @@ func (e *Exporter) Refresh(s *store.Store, cfg *config.Config, now time.Time) {
 	}
 
 	snaps, _ := s.LatestQuotaSnapshots()
+	snaps = store.FilterAuthoritativeSnapshots(snaps)
 	rem5ByProv := map[string]float64{}
 	remWByProv := map[string]float64{}
 	for _, snap := range snaps {
@@ -344,7 +345,17 @@ func (e *Exporter) Refresh(s *store.Store, cfg *config.Config, now time.Time) {
 		e.learnedConf.WithLabelValues(snap.Provider, snap.BucketGroup).Set(plan.Confidence)
 	}
 
-	rois, costRows := analytics.ComputeCostAndROI(cfg, events, extWeeklyByProv, trackedWeeklyByProv, 30)
+	plans, _ := s.ListSubscriptionPlans()
+	planMeta := make(map[string]analytics.PlanCostMeta, len(cfg.Providers))
+	for provName := range cfg.Providers {
+		cost, usedManual, monthsPaid := analytics.PlanCostForPeriod(cfg, plans, provName, since30d, now, false, 30)
+		src := "estimated_rate"
+		if usedManual {
+			src = "billing_history"
+		}
+		planMeta[provName] = analytics.PlanCostMeta{CostUSD: cost, Source: src, MonthsPaid: monthsPaid}
+	}
+	rois, costRows := analytics.ComputeCostAndROIWithPlanCosts(cfg, events, extWeeklyByProv, trackedWeeklyByProv, 30, planMeta)
 	adjRatio := map[string]float64{}
 	for prov, r := range rois {
 		adjRatio[prov] = r.AdjEffectiveRatio
@@ -393,7 +404,6 @@ func (e *Exporter) Refresh(s *store.Store, cfg *config.Config, now time.Time) {
 	}
 
 	// Subscription billing history & forecast.
-	plans, _ := s.ListSubscriptionPlans()
 	billing := analytics.ComputeBillingSummary(cfg, plans, now)
 	for _, bp := range billing.ByProvider {
 		e.subTotalSpent.WithLabelValues(bp.Provider).Set(bp.TotalSpentUSD)

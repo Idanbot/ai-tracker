@@ -73,6 +73,7 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/v1/dashboard", s.handleDashboard)
 	s.mux.HandleFunc("GET /api/v1/timeseries", s.handleTimeseries)
+	s.mux.HandleFunc("GET /api/v1/static-charts", s.handleStaticCharts)
 	s.mux.HandleFunc("GET /api/v1/billing/plans", s.handleListBillingPlans)
 	s.mux.HandleFunc("POST /api/v1/billing/plans", s.handleCreateBillingPlan)
 	s.mux.HandleFunc("PUT /api/v1/billing/plans/{id}", s.handleUpdateBillingPlan)
@@ -204,10 +205,15 @@ func (s *Server) persistBatch(batch ingest.BatchResult) (int, error) {
 			snap.TS = time.Now().UTC()
 		}
 		prev, _ := s.store.LatestQuotaSnapshot(snap.Provider, snap.BucketGroup)
-		// Prevent historic local_jsonl snapshots from overwriting newer official_poll snapshots
-		// (LatestQuotaSnapshots selects MAX(id)).
-		if snap.Source == "local_jsonl" && prev != nil && !snap.TS.After(prev.TS) {
-			continue
+		// Prevent historic local_jsonl snapshots from overwriting or creating shadow buckets
+		// once a provider has any authoritative official/calibrated snapshot.
+		if snap.Source == "local_jsonl" {
+			if hasOff, herr := s.store.HasOfficialQuotaSnapshot(snap.Provider); herr == nil && hasOff {
+				continue
+			}
+			if prev != nil && !snap.TS.After(prev.TS) {
+				continue
+			}
 		}
 		if _, err := s.store.InsertQuotaSnapshot(snap); err != nil {
 			return inserted, err
@@ -265,6 +271,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.SaveSettingJSON("runtime_settings", updated); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
+	}
+	if s.scheduler != nil {
+		s.scheduler.Reschedule()
 	}
 	writeJSON(w, http.StatusOK, updated)
 }

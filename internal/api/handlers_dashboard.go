@@ -35,6 +35,13 @@ type DashboardBucketView struct {
 	ResetCreditsSummary string               `json:"reset_credits_summary,omitempty"`
 	External5hPct       float64              `json:"external_5h_pct"`
 	ExternalWeeklyPct   float64              `json:"external_weekly_pct"`
+	ActiveLast5m        bool                 `json:"active_last_5m"`
+	LastActivityAt      *time.Time           `json:"last_activity_at,omitempty"`
+	RecentEvents5m      int                  `json:"recent_events_5m"`
+	RecentTokens5m      int64                `json:"recent_tokens_5m"`
+	ActiveModel         string               `json:"active_model,omitempty"`
+	LimitHit            bool                 `json:"limit_hit"`
+	LimitHitWindow      string               `json:"limit_hit_window,omitempty"`
 	Planner             analytics.WeeklyPlan `json:"planner"`
 }
 
@@ -82,6 +89,8 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	snaps, _ := s.store.LatestQuotaSnapshots()
+	snaps = store.FilterAuthoritativeSnapshots(snaps)
+	recent5m, _ := s.store.RecentProviderActivity(now.Add(-5 * time.Minute))
 	extAll, _ := s.store.SumAllExternalUsageTotals()
 	extWeeklyByProv := map[string]float64{}
 	extByBucket := map[string]map[string]float64{}
@@ -170,6 +179,32 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			ext5 = m["5h"]
 			extW = m["weekly"]
 		}
+		var act5m bool
+		var lastAct *time.Time
+		var recEvs int
+		var recToks int64
+		var actModel string
+		if ra, ok := recent5m[snap.Provider]; ok && ra.EventsCount > 0 {
+			act5m = true
+			t := ra.LastEventAt
+			lastAct = &t
+			recEvs = ra.EventsCount
+			recToks = ra.TokensCount
+			actModel = ra.ActiveModel
+		}
+		limitHit := false
+		limitWin := ""
+		switch {
+		case snap.HasMonthlyWindow && snap.UsedMonthlyPct >= 99.5:
+			limitHit = true
+			limitWin = "monthly"
+		case snap.HasWeeklyWindow && estW >= 99.5:
+			limitHit = true
+			limitWin = "weekly"
+		case has5h && est5 >= 99.5:
+			limitHit = true
+			limitWin = "5h"
+		}
 		buckets = append(buckets, DashboardBucketView{
 			Provider:            snap.Provider,
 			DisplayName:         display,
@@ -193,11 +228,42 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			ResetCreditsSummary: snap.ResetCreditsSummary,
 			External5hPct:       ext5,
 			ExternalWeeklyPct:   extW,
+			ActiveLast5m:        act5m,
+			LastActivityAt:      lastAct,
+			RecentEvents5m:      recEvs,
+			RecentTokens5m:      recToks,
+			ActiveModel:         actModel,
+			LimitHit:            limitHit,
+			LimitHitWindow:      limitWin,
 			Planner:             plan,
 		})
 	}
 
-	roisMap, costRows := analytics.ComputeCostAndROI(cfg, events, extWeeklyByProv, trackedWeeklyByProv, periodDays)
+	plans, _ := s.store.ListSubscriptionPlans()
+	if plans == nil {
+		plans = []store.SubscriptionPlan{}
+	}
+	earliestByProv, _ := s.store.EarliestEventByProvider()
+	planMeta := make(map[string]analytics.PlanCostMeta, len(cfg.Providers))
+	for provName := range cfg.Providers {
+		fbDays := periodDays
+		if isAll {
+			fbDays = 30.0
+			if et, ok := earliestByProv[provName]; ok {
+				if sp := now.Sub(et).Hours() / 24.0; sp > fbDays {
+					fbDays = sp
+				}
+			}
+		}
+		cost, usedManual, monthsPaid := analytics.PlanCostForPeriod(cfg, plans, provName, since, now, isAll, fbDays)
+		src := "estimated_rate"
+		if usedManual {
+			src = "billing_history"
+		}
+		planMeta[provName] = analytics.PlanCostMeta{CostUSD: cost, Source: src, MonthsPaid: monthsPaid}
+	}
+
+	roisMap, costRows := analytics.ComputeCostAndROIWithPlanCosts(cfg, events, extWeeklyByProv, trackedWeeklyByProv, periodDays, planMeta)
 	adjRatio := map[string]float64{}
 	var rois []analytics.ProviderROISummary
 	for prov, roi := range roisMap {
@@ -254,13 +320,26 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		return models[i].APIEquivUSD > models[j].APIEquivUSD
 	})
 
-	var healthList []store.ProviderHealth
+	type healthView struct {
+		store.ProviderHealth
+		NextPollAt *time.Time `json:"next_poll_at,omitempty"`
+	}
+	var nextDue map[string]time.Time
+	if s.scheduler != nil {
+		nextDue = s.scheduler.NextPollTimes()
+	}
+	var healthList []healthView
 	for name, pc := range cfg.Providers {
 		if !pc.Enabled {
 			continue
 		}
 		h, _ := s.store.GetProviderHealth(name)
-		healthList = append(healthList, h)
+		hv := healthView{ProviderHealth: h}
+		if t, ok := nextDue[name]; ok && !t.IsZero() {
+			tc := t
+			hv.NextPollAt = &tc
+		}
+		healthList = append(healthList, hv)
 	}
 	sort.Slice(healthList, func(i, j int) bool { return healthList[i].Provider < healthList[j].Provider })
 
@@ -345,10 +424,6 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	plans, _ := s.store.ListSubscriptionPlans()
-	if plans == nil {
-		plans = []store.SubscriptionPlan{}
-	}
 	billingSummary := analytics.ComputeBillingSummary(cfg, plans, now)
 
 	writeJSON(w, http.StatusOK, map[string]any{

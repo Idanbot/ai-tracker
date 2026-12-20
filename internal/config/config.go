@@ -104,17 +104,18 @@ type AlertsConfig struct {
 
 // ProviderConf holds configuration for a single AI provider subscription.
 type ProviderConf struct {
-	Enabled            bool    `yaml:"enabled" json:"enabled"`
-	DisplayName        string  `yaml:"display_name" json:"display_name"`
-	PlanName           string  `yaml:"plan_name" json:"plan_name"`
-	MonthlyPriceUSD    float64 `yaml:"monthly_price_usd" json:"monthly_price_usd"`
-	BillingResetDay    int     `yaml:"billing_reset_day" json:"billing_reset_day"`
-	Has5hLimitOverride string  `yaml:"has_5h_limit_override" json:"has_5h_limit_override"` // auto | true | false
-	CLIBinary          string  `yaml:"cli_binary" json:"cli_binary"`
-	NPMPackage         string  `yaml:"npm_package" json:"npm_package,omitempty"`
-	ReleasesURL        string  `yaml:"releases_url" json:"releases_url,omitempty"`
-	FiveHourSharePct   float64 `yaml:"five_hour_share_pct" json:"five_hour_share_pct,omitempty"`
-	WeeklySharePct     float64 `yaml:"weekly_share_pct" json:"weekly_share_pct,omitempty"`
+	Enabled             bool    `yaml:"enabled" json:"enabled"`
+	DisplayName         string  `yaml:"display_name" json:"display_name"`
+	PlanName            string  `yaml:"plan_name" json:"plan_name"`
+	MonthlyPriceUSD     float64 `yaml:"monthly_price_usd" json:"monthly_price_usd"`
+	BillingResetDay     int     `yaml:"billing_reset_day" json:"billing_reset_day"`
+	Has5hLimitOverride  string  `yaml:"has_5h_limit_override" json:"has_5h_limit_override"` // auto | true | false
+	CLIBinary           string  `yaml:"cli_binary" json:"cli_binary"`
+	NPMPackage          string  `yaml:"npm_package" json:"npm_package,omitempty"`
+	ReleasesURL         string  `yaml:"releases_url" json:"releases_url,omitempty"`
+	PollIntervalMinutes int     `yaml:"poll_interval_minutes,omitempty" json:"poll_interval_minutes,omitempty"`
+	FiveHourSharePct    float64 `yaml:"five_hour_share_pct" json:"five_hour_share_pct,omitempty"`
+	WeeklySharePct      float64 `yaml:"weekly_share_pct" json:"weekly_share_pct,omitempty"`
 }
 
 // ModelPrice holds public API list pricing in USD per 1M tokens.
@@ -333,6 +334,9 @@ func (c *Config) Validate() error {
 	if c.Polling.IntervalMinutes <= 0 {
 		c.Polling.IntervalMinutes = 60
 	}
+	if c.Polling.IntervalMinutes < 5 || c.Polling.IntervalMinutes > 1440 {
+		return fmt.Errorf("polling.interval_minutes (%d) must be between 5 and 1440", c.Polling.IntervalMinutes)
+	}
 	if c.Polling.JitterMinMinutes < 0 {
 		return fmt.Errorf("jitter_min_minutes must be >= 0")
 	}
@@ -351,6 +355,9 @@ func (c *Config) Validate() error {
 	for name, p := range c.Providers {
 		if p.BillingResetDay < 1 || p.BillingResetDay > 28 {
 			p.BillingResetDay = 1
+		}
+		if p.PollIntervalMinutes != 0 && (p.PollIntervalMinutes < 5 || p.PollIntervalMinutes > 1440) {
+			return fmt.Errorf("provider %s poll_interval_minutes (%d) must be 0 or between 5 and 1440", name, p.PollIntervalMinutes)
 		}
 		switch strings.ToLower(p.Has5hLimitOverride) {
 		case "", "auto":

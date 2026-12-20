@@ -322,3 +322,41 @@ func TestParseCodexAccountUsageRPC(t *testing.T) {
 		t.Fatalf("expected ErrSchemaDrift, got %v", err)
 	}
 }
+
+func TestPerProviderPollOverrideAndReschedule(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	cfg := config.DefaultConfig()
+	cfg.Polling.IntervalMinutes = 60
+	cfg.Polling.JitterMinMinutes = 0
+	cfg.Polling.JitterMaxMinutes = 0
+	cfg.Polling.WakingHoursOnly = false
+	pc := cfg.Providers["codex"]
+	pc.PollIntervalMinutes = 15
+	cfg.Providers["codex"] = pc
+
+	if eff := EffectivePollingConfig(cfg, "codex"); eff.IntervalMinutes != 15 {
+		t.Fatalf("expected codex override 15m, got %d", eff.IntervalMinutes)
+	}
+	if eff := EffectivePollingConfig(cfg, "antigravity"); eff.IntervalMinutes != 60 {
+		t.Fatalf("expected antigravity inherit 60m, got %d", eff.IntervalMinutes)
+	}
+
+	runner := &fakeRunner{}
+	p := &AgyPoller{Binary: "agy", Runner: runner, Clock: fixedClock{now}}
+	sched := NewScheduler(nil, func() *config.Config { return cfg }, []Poller{p}, fixedClock{now}, func(int) int { return 0 }, nil)
+	sched.Reschedule()
+	due := sched.NextPollTimes()["antigravity"]
+	if due != now.Add(60*time.Minute) {
+		t.Fatalf("expected initial due +60m (%v), got %v", now.Add(60*time.Minute), due)
+	}
+
+	// Shorten antigravity override to 10m -> Reschedule pulls nextDue forward immediately.
+	ag := cfg.Providers["antigravity"]
+	ag.PollIntervalMinutes = 10
+	cfg.Providers["antigravity"] = ag
+	sched.Reschedule()
+	due2 := sched.NextPollTimes()["antigravity"]
+	if due2 != now.Add(10*time.Minute) {
+		t.Fatalf("expected shortened due +10m (%v), got %v", now.Add(10*time.Minute), due2)
+	}
+}

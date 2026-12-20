@@ -221,4 +221,82 @@ func TestAPIAuthDashboardCalibrateAndSettings(t *testing.T) {
 	if tsResp["source"] != "sqlite" || len(tsResp["daily_tokens"].([]any)) == 0 || len(tsResp["activity_heatmap"].([]any)) == 0 {
 		t.Fatalf("unexpected timeseries response: %+v", tsResp)
 	}
+
+	// Timeseries with skip_static=1 omits activity_heatmap
+	reqTSSkip := httptest.NewRequest(http.MethodGet, "/api/v1/timeseries?range=7d&skip_static=1", nil)
+	recTSSkip := httptest.NewRecorder()
+	handler.ServeHTTP(recTSSkip, reqTSSkip)
+	if recTSSkip.Code != http.StatusOK {
+		t.Fatalf("expected 200 timeseries skip_static, got %d", recTSSkip.Code)
+	}
+	var tsSkipResp map[string]any
+	if err := json.Unmarshal(recTSSkip.Body.Bytes(), &tsSkipResp); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasHeat := tsSkipResp["activity_heatmap"]; hasHeat {
+		t.Fatalf("expected activity_heatmap omitted when skip_static=1")
+	}
+
+	// Static charts endpoint returns 365d heatmap, weekly quota series, hourly/weekday cadence, and insights badges
+	reqSC := httptest.NewRequest(http.MethodGet, "/api/v1/static-charts", nil)
+	recSC := httptest.NewRecorder()
+	handler.ServeHTTP(recSC, reqSC)
+	if recSC.Code != http.StatusOK {
+		t.Fatalf("expected 200 static-charts, got %d body=%s", recSC.Code, recSC.Body.String())
+	}
+	var scResp map[string]any
+	if err := json.Unmarshal(recSC.Body.Bytes(), &scResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(scResp["activity_heatmap"].([]any)) == 0 || len(scResp["hourly_cadence"].([]any)) != 24 || len(scResp["weekday_cadence"].([]any)) != 7 {
+		t.Fatalf("unexpected static-charts shape: %+v", scResp)
+	}
+	ins, ok := scResp["insights"].(map[string]any)
+	if !ok || len(ins["achievements"].([]any)) < 6 {
+		t.Fatalf("expected insights achievements populated, got %+v", scResp["insights"])
+	}
+
+	// Active last 5m + LimitHit telemetry & authoritative filtering of local_jsonl shadow buckets
+	_, _ = s.InsertUsageEvent(store.UsageEvent{
+		Provider: "codex", EventID: "recent-5m-1", TS: time.Now().UTC().Add(-2 * time.Minute),
+		ClientApp: "codex-cli", HostID: "laptop", SessionID: "s-now", Model: "gpt-6.3-astra", Effort: "high",
+		InputTokens: 5000, OutputTokens: 500,
+	})
+	_, _ = s.InsertQuotaSnapshot(store.QuotaSnapshot{
+		TS: time.Now().UTC().Add(-48 * time.Hour), Provider: "codex", BucketGroup: "base_model_inference",
+		Source: "local_jsonl", Has5hWindow: true, Used5hPct: 71,
+	})
+	_, _ = s.InsertQuotaSnapshot(store.QuotaSnapshot{
+		TS: time.Now().UTC(), Provider: "codex", BucketGroup: "codex",
+		Source: "official_poll", Has5hWindow: true, Used5hPct: 100, HasWeeklyWindow: true, UsedWeeklyPct: 60,
+	})
+	reqDash2 := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard?range=all", nil)
+	recDash2 := httptest.NewRecorder()
+	handler.ServeHTTP(recDash2, reqDash2)
+	var dash2 struct {
+		Buckets []DashboardBucketView `json:"buckets"`
+		ROI     []struct {
+			Provider          string  `json:"provider"`
+			PlanCostSource    string  `json:"plan_cost_source"`
+			PeriodPlanCostUSD float64 `json:"period_plan_cost_usd"`
+		} `json:"roi"`
+	}
+	if err := json.Unmarshal(recDash2.Body.Bytes(), &dash2); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range dash2.Buckets {
+		if b.BucketGroup == "base_model_inference" {
+			t.Fatalf("shadow local_jsonl bucket leaked into dashboard buckets: %+v", b)
+		}
+		if b.Provider == "codex" && b.BucketGroup == "codex" {
+			if !b.LimitHit || b.LimitHitWindow != "5h" || !b.ActiveLast5m {
+				t.Fatalf("expected codex limit_hit=true(5h) and active_last_5m=true, got %+v", b)
+			}
+		}
+	}
+	for _, r := range dash2.ROI {
+		if r.Provider == "antigravity" && r.PlanCostSource != "billing_history" {
+			t.Fatalf("expected antigravity billing_history plan cost source, got %+v", r)
+		}
+	}
 }

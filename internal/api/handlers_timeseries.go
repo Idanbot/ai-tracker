@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/Idanbot/ai-tracker/internal/analytics"
+	"github.com/Idanbot/ai-tracker/internal/config"
 	"github.com/Idanbot/ai-tracker/internal/store"
 )
 
@@ -33,6 +35,7 @@ func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 	cfg := s.GetConfig()
 	now := time.Now().UTC()
 	days, rangeLabel, isAll := parseRangeDays(r.URL.Query().Get("range"))
+	skipStatic := r.URL.Query().Get("skip_static") == "1"
 	since := now.Add(-time.Duration(days) * 24 * time.Hour)
 	if isAll {
 		since = time.Unix(0, 0).UTC()
@@ -47,53 +50,109 @@ func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 		dailyTokens = []store.DailyTokenPoint{}
 	}
 
-	// Prefer Prometheus query_range for high-resolution quota curve; fall back cleanly to SQLite.
-	source := "sqlite"
 	quotaSince := since
 	if isAll || days > 90 {
 		quotaSince = now.Add(-90 * 24 * time.Hour)
 	}
-	var quotaSeries []QuotaSeriesPoint
-	if cfg.PrometheusURL != "" {
-		if pts, ok := queryPrometheusQuotaSeries(r.Context(), cfg.PrometheusURL, quotaSince, now); ok && len(pts) > 0 {
-			quotaSeries = pts
-			source = "prometheus"
-		}
+	quotaSeries, source := buildQuotaSeries(r.Context(), cfg, s.store, quotaSince, now)
+
+	resp := map[string]any{
+		"range_label":  rangeLabel,
+		"source":       source,
+		"daily_tokens": dailyTokens,
+		"quota_series": quotaSeries,
 	}
-	if len(quotaSeries) == 0 {
-		if snaps, serr := s.store.ListQuotaSnapshotsSince(quotaSince); serr == nil {
-			for _, sn := range snaps {
-				if sn.HasWeeklyWindow {
-					quotaSeries = append(quotaSeries, QuotaSeriesPoint{
-						TS:       sn.TS.UTC().Format(time.RFC3339),
-						Provider: sn.Provider,
-						Bucket:   sn.BucketGroup,
-						Window:   "weekly",
-						Pct:      sn.UsedWeeklyPct,
-						Official: sn.UsedWeeklyPct,
-					})
-				}
-				if sn.Has5hWindow {
-					quotaSeries = append(quotaSeries, QuotaSeriesPoint{
-						TS:       sn.TS.UTC().Format(time.RFC3339),
-						Provider: sn.Provider,
-						Bucket:   sn.BucketGroup,
-						Window:   "5h",
-						Pct:      sn.Used5hPct,
-						Official: sn.Used5hPct,
-					})
-				}
-			}
-		}
+	if !skipStatic {
+		resp["activity_heatmap"] = buildActivityHeatmap(s.store, now)
 	}
-	if quotaSeries == nil {
-		quotaSeries = []QuotaSeriesPoint{}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleStaticCharts(w http.ResponseWriter, r *http.Request) {
+	cfg := s.GetConfig()
+	now := time.Now().UTC()
+	loc := cfg.Location()
+
+	heatmap := buildActivityHeatmap(s.store, now)
+	weeklyQuota, quotaSource := buildQuotaSeries(r.Context(), cfg, s.store, now.Add(-7*24*time.Hour), now)
+
+	hourly, weekday, err := s.store.ListHourlyAndWeekdayCadence(now.AddDate(0, 0, -90), loc)
+	if err != nil {
+		hourly = []store.HourlyCadencePoint{}
+		weekday = []store.WeekdayCadencePoint{}
 	}
 
-	// Build 365-day activity heatmap combining local daily totals + Codex account daily buckets without double counting.
+	summaries, _ := s.store.ListProviderAccountSummaries()
+	allTimeByProv, _ := s.store.TotalEventsAndTokensByProvider()
+	totalSessions, _ := s.store.TotalSessionsCount()
+	plans, _ := s.store.ListSubscriptionPlans()
+	billing := analytics.ComputeBillingSummary(cfg, plans, now)
+
+	// Compute all-time ROIs (for cache savings & favorite model) using billing history.
+	allEvents, _ := s.store.ListUsageEventsSince("", time.Unix(0, 0).UTC())
+	earliestByProv, _ := s.store.EarliestEventByProvider()
+	planMeta := make(map[string]analytics.PlanCostMeta, len(cfg.Providers))
+	for provName := range cfg.Providers {
+		fbDays := 30.0
+		if et, ok := earliestByProv[provName]; ok {
+			if sp := now.Sub(et).Hours() / 24.0; sp > fbDays {
+				fbDays = sp
+			}
+		}
+		cost, usedManual, monthsPaid := analytics.PlanCostForPeriod(cfg, plans, provName, time.Unix(0, 0).UTC(), now, true, fbDays)
+		src := "estimated_rate"
+		if usedManual {
+			src = "billing_history"
+		}
+		planMeta[provName] = analytics.PlanCostMeta{CostUSD: cost, Source: src, MonthsPaid: monthsPaid}
+	}
+	allROIs, costRows := analytics.ComputeCostAndROIWithPlanCosts(cfg, allEvents, nil, nil, 30, planMeta)
+	favModel := ""
+	var maxModelUSD float64
+	for _, cr := range costRows {
+		if cr.APIEquivUSD > maxModelUSD {
+			maxModelUSD = cr.APIEquivUSD
+			favModel = cr.Model
+		}
+	}
+
+	hmInput := make([]struct {
+		Date   string
+		Tokens int64
+	}, len(heatmap))
+	for i, d := range heatmap {
+		hmInput[i].Date = d.Date
+		hmInput[i].Tokens = d.Tokens
+	}
+	insights := analytics.ComputeInsights(analytics.InsightsInput{
+		Now:            now,
+		Summaries:      summaries,
+		AllTimeByProv:  allTimeByProv,
+		DailyHeatmap:   hmInput,
+		HourlyCadence:  hourly,
+		WeekdayCadence: weekday,
+		TotalSessions:  totalSessions,
+		Billing:        billing,
+		AllTimeROIs:    allROIs,
+		FavoriteModel:  favModel,
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"generated_at":        now,
+		"timezone":            cfg.Timezone,
+		"quota_source":        quotaSource,
+		"weekly_quota_series": weeklyQuota,
+		"activity_heatmap":    heatmap,
+		"hourly_cadence":      hourly,
+		"weekday_cadence":     weekday,
+		"insights":            insights,
+	})
+}
+
+func buildActivityHeatmap(st *store.Store, now time.Time) []HeatmapDay {
 	heatmapSince := now.AddDate(0, 0, -365)
 	heatmapSinceStr := heatmapSince.Format("2006-01-02")
-	localAll, _ := s.store.ListDailyTokenSeriesSince(heatmapSince)
+	localAll, _ := st.ListDailyTokenSeriesSince(heatmapSince)
 	codexLocalByDay := map[string]int64{}
 	otherByDay := map[string]int64{}
 	for _, pt := range localAll {
@@ -104,7 +163,7 @@ func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	codexAcctByDay := map[string]int64{}
-	if acctRows, aerr := s.store.ListProviderDailyTotals("codex", heatmapSinceStr); aerr == nil {
+	if acctRows, aerr := st.ListProviderDailyTotals("codex", heatmapSinceStr); aerr == nil {
 		for _, ar := range acctRows {
 			codexAcctByDay[ar.Date] += ar.Tokens
 		}
@@ -128,21 +187,137 @@ func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 		heatmap = append(heatmap, HeatmapDay{Date: d, Tokens: cDay + otherByDay[d]})
 	}
 	sort.Slice(heatmap, func(i, j int) bool { return heatmap[i].Date < heatmap[j].Date })
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"range_label":      rangeLabel,
-		"source":           source,
-		"daily_tokens":     dailyTokens,
-		"quota_series":     quotaSeries,
-		"activity_heatmap": heatmap,
-	})
+	return heatmap
 }
 
-func queryPrometheusQuotaSeries(ctx context.Context, baseURL string, start, end time.Time) ([]QuotaSeriesPoint, bool) {
-	span := end.Sub(start)
-	stepSec := int(span.Seconds() / 120)
-	if stepSec < 300 {
-		stepSec = 300
+// buildQuotaSeries queries Prometheus (with a 24h high-resolution fallback when long-range steps
+// miss sparse recent scrapes) and merges earlier SQLite quota snapshots so every range shows full trends.
+func buildQuotaSeries(ctx context.Context, cfg *config.Config, st *store.Store, start, end time.Time) ([]QuotaSeriesPoint, string) {
+	source := "sqlite"
+	var promPts []QuotaSeriesPoint
+	if cfg.PrometheusURL != "" {
+		span := end.Sub(start)
+		stepSec := int(span.Seconds() / 160)
+		if stepSec < 300 {
+			stepSec = 300
+		}
+		maxStep := 3600
+		if span > 30*24*time.Hour {
+			maxStep = 10800
+		}
+		if stepSec > maxStep {
+			stepSec = maxStep
+		}
+		if pts, ok := queryPrometheusQuotaSeries(ctx, cfg.PrometheusURL, start, end, stepSec); ok && len(pts) > 0 {
+			promPts = pts
+			source = "prometheus"
+		}
+		// If wide-range step yielded fewer than 2 distinct timestamps (e.g. Prometheus just started
+		// scraping recently), fetch the last 24h at 5-minute resolution so live trends render smoothly.
+		if countDistinctTS(promPts) < 2 && span > 24*time.Hour {
+			hiStart := end.Add(-24 * time.Hour)
+			if start.After(hiStart) {
+				hiStart = start
+			}
+			if hiPts, ok := queryPrometheusQuotaSeries(ctx, cfg.PrometheusURL, hiStart, end, 300); ok && len(hiPts) > 0 {
+				promPts = mergeQuotaPoints(promPts, hiPts)
+				source = "prometheus"
+			}
+		}
+	}
+
+	var sqlitePts []QuotaSeriesPoint
+	if snaps, serr := st.ListQuotaSnapshotsSince(start); serr == nil {
+		for _, sn := range snaps {
+			ts := sn.TS.UTC().Format(time.RFC3339)
+			if sn.HasWeeklyWindow {
+				sqlitePts = append(sqlitePts, QuotaSeriesPoint{
+					TS:       ts,
+					Provider: sn.Provider,
+					Bucket:   sn.BucketGroup,
+					Window:   "weekly",
+					Pct:      sn.UsedWeeklyPct,
+					Official: sn.UsedWeeklyPct,
+				})
+			}
+			if sn.Has5hWindow {
+				sqlitePts = append(sqlitePts, QuotaSeriesPoint{
+					TS:       ts,
+					Provider: sn.Provider,
+					Bucket:   sn.BucketGroup,
+					Window:   "5h",
+					Pct:      sn.Used5hPct,
+					Official: sn.Used5hPct,
+				})
+			}
+		}
+	}
+
+	if len(promPts) == 0 {
+		if sqlitePts == nil {
+			sqlitePts = []QuotaSeriesPoint{}
+		}
+		return sqlitePts, "sqlite"
+	}
+
+	merged := mergeQuotaPoints(sqlitePts, promPts)
+	if merged == nil {
+		merged = []QuotaSeriesPoint{}
+	}
+	return merged, source
+}
+
+func countDistinctTS(pts []QuotaSeriesPoint) int {
+	if len(pts) == 0 {
+		return 0
+	}
+	seen := make(map[string]bool, len(pts))
+	for _, p := range pts {
+		if len(p.TS) >= 16 {
+			seen[p.TS[:16]] = true
+		} else {
+			seen[p.TS] = true
+		}
+	}
+	return len(seen)
+}
+
+// mergeQuotaPoints merges secondary (SQLite) and primary (Prometheus) points,
+// letting primary win on identical (provider, bucket, window, minute) keys.
+func mergeQuotaPoints(secondary, primary []QuotaSeriesPoint) []QuotaSeriesPoint {
+	byKey := make(map[string]QuotaSeriesPoint, len(secondary)+len(primary))
+	keyOf := func(p QuotaSeriesPoint) string {
+		minKey := p.TS
+		if len(minKey) >= 16 {
+			minKey = minKey[:16]
+		}
+		return p.Provider + "|" + p.Bucket + "|" + p.Window + "|" + minKey
+	}
+	for _, p := range secondary {
+		byKey[keyOf(p)] = p
+	}
+	for _, p := range primary {
+		byKey[keyOf(p)] = p
+	}
+	out := make([]QuotaSeriesPoint, 0, len(byKey))
+	for _, p := range byKey {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TS != out[j].TS {
+			return out[i].TS < out[j].TS
+		}
+		if out[i].Provider != out[j].Provider {
+			return out[i].Provider < out[j].Provider
+		}
+		return out[i].Bucket < out[j].Bucket
+	})
+	return out
+}
+
+func queryPrometheusQuotaSeries(ctx context.Context, baseURL string, start, end time.Time, stepSec int) ([]QuotaSeriesPoint, bool) {
+	if stepSec < 60 {
+		stepSec = 60
 	}
 	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
