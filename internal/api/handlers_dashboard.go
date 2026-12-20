@@ -475,7 +475,7 @@ func buildAccountHistory(cfg *config.Config, st *store.Store, since time.Time, s
 			acctMap := map[string]int64{}
 			var periodAcct int64
 			peakDate := ls.PeakDate
-			var peakTok int64 = sum.PeakDailyTokens
+			peakTok := sum.PeakDailyTokens
 			for _, d := range acctDaily {
 				if d.Tokens <= 0 {
 					continue
