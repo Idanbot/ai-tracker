@@ -52,7 +52,7 @@
 	);
 </script>
 
-<header class="sticky top-0 z-30 border-b border-border bg-header backdrop-blur-xl">
+<header class="sticky top-0 z-30 border-b border-border bg-header backdrop-blur-md">
 	<div
 		class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6"
 	>

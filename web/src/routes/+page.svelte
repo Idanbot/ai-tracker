@@ -49,7 +49,6 @@
 	let tsLoading = $state<boolean>(false);
 	let staticLoading = $state<boolean>(false);
 	let ChartsComponent = $state<Component<ChartsProps> | null>(null);
-	let chartAnchor = $state<HTMLDivElement | null>(null);
 	let settings = $state<RuntimeSettings | null>(null);
 	let loading = $state<boolean>(true);
 	let syncing = $state<boolean>(false);
@@ -457,31 +456,25 @@
 	onMount(() => {
 		const cleanupTheme = themeState.init();
 		void loadDashboard(rangeDays);
-		// Load LayerChart + static charts lazily when scrolled near or during idle so mobile LCP stays fast.
+		// Load LayerChart + static panels on first scroll/interaction or after initial paint settles
+		// so initial hydration and mobile/desktop TBT stay near zero.
 		let startedCharts = false;
 		const startCharts = () => {
 			if (startedCharts) return;
 			startedCharts = true;
-			void loadTimeseries(rangeDays);
-			void loadStaticCharts();
+			window.removeEventListener('scroll', onInteract);
+			window.removeEventListener('pointerdown', onInteract);
+			window.removeEventListener('keydown', onInteract);
+			void (async () => {
+				await ensureChartsComponent();
+				await Promise.all([loadTimeseries(rangeDays), loadStaticCharts()]);
+			})();
 		};
-		let observer: IntersectionObserver | null = null;
-		if (chartAnchor && 'IntersectionObserver' in window) {
-			observer = new IntersectionObserver(
-				(entries) => {
-					if (entries.some((e) => e.isIntersecting)) {
-						startCharts();
-						observer?.disconnect();
-					}
-				},
-				{ rootMargin: '200px' }
-			);
-			observer.observe(chartAnchor);
-		}
-		const chartTimer = window.setTimeout(() => {
-			startCharts();
-			observer?.disconnect();
-		}, 1800);
+		const onInteract = () => startCharts();
+		window.addEventListener('scroll', onInteract, { passive: true, once: true });
+		window.addEventListener('pointerdown', onInteract, { passive: true, once: true });
+		window.addEventListener('keydown', onInteract, { once: true });
+		const chartTimer = window.setTimeout(() => startCharts(), 2600);
 		const tick = window.setInterval(() => {
 			nowMs = Date.now();
 		}, 1000);
@@ -490,7 +483,9 @@
 		}, 60_000);
 		return () => {
 			cleanupTheme();
-			observer?.disconnect();
+			window.removeEventListener('scroll', onInteract);
+			window.removeEventListener('pointerdown', onInteract);
+			window.removeEventListener('keydown', onInteract);
 			dashAbort?.abort();
 			tsAbort?.abort();
 			window.clearTimeout(chartTimer);
@@ -600,7 +595,7 @@
 				<WhatIfSimulator models={dashboard?.models ?? []} buckets={dashboard?.buckets ?? []} />
 			</section>
 
-			<div bind:this={chartAnchor}>
+			<div>
 				{#if ChartsComponent}
 					<ChartsComponent
 						data={timeseries}

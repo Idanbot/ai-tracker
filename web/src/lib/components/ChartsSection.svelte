@@ -104,6 +104,9 @@
 			cache_saved: Number((r.cache_saved_usd ?? 0).toFixed(2))
 		}))
 	);
+	const maxProviderUSD = $derived(
+		Math.max(1, ...providerBars.map((p) => Math.max(p.api_usd, p.paid_usd)))
+	);
 
 	const providerShareSummary = $derived.by(() => {
 		const totals = new Map<string, { total: number; cached: number; input: number }>();
@@ -287,27 +290,60 @@
 		</Card>
 
 		{#if providerBars.length > 0}
-			<Card class="p-4 lg:col-span-6">
-				<div class="mb-2 flex items-center justify-between gap-2">
-					<h3 class="text-sm font-semibold text-foreground">
-						API Value vs Actual Paid ({rangeLabel})
-					</h3>
-					<span class="text-[10px] text-muted-foreground">Billing-backed when logged</span>
+			<Card class="flex flex-col justify-between gap-3 p-4 lg:col-span-6">
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<div>
+						<h3 class="text-sm font-semibold text-foreground">
+							API Value vs Actual Paid ({rangeLabel})
+						</h3>
+						<p class="mt-0.5 text-[11px] text-muted-foreground">
+							Billing-backed when logged; hover any bar for exact amounts.
+						</p>
+					</div>
+					<div class="flex items-center gap-3 text-[10px] text-muted-foreground">
+						<span class="inline-flex items-center gap-1">
+							<span class="h-2 w-2 rounded-full" style="background: var(--chart-antigravity);"></span>API Value
+						</span>
+						<span class="inline-flex items-center gap-1">
+							<span class="h-2 w-2 rounded-full" style="background: var(--chart-codex);"></span>Plan Paid
+						</span>
+					</div>
 				</div>
-				<div class="h-52 w-full">
-					<BarChart
-						data={providerBars}
-						x="provider"
-						seriesLayout="group"
-						padding={{ left: 48, right: 12, top: 8, bottom: 24 }}
-						props={{
-							yAxis: { format: (v: number) => formatUSD(v, 0) }
-						}}
-						series={[
-							{ key: 'api_usd', label: 'API Value', value: 'api_usd', color: 'var(--chart-antigravity)' },
-							{ key: 'paid_usd', label: 'Plan Paid', value: 'paid_usd', color: 'var(--chart-codex)' }
-						]}
-					/>
+				<div class="space-y-3">
+					{#each providerBars as pb (pb.provider)}
+						<div class="space-y-1 text-xs tabular-nums">
+							<div class="flex items-center justify-between">
+								<span class="font-medium text-foreground">{pb.provider}</span>
+								<span class="text-muted-foreground">
+									<strong class="text-success-fg">{formatUSD(pb.api_usd)}</strong>
+									vs
+									<strong class="text-foreground">{formatUSD(pb.paid_usd)}</strong>
+								</span>
+							</div>
+							<div class="space-y-1">
+								<div
+									class="h-2 w-full overflow-hidden rounded-full"
+									style="background-color: var(--track-bg);"
+									title={`${pb.provider} API value: ${formatUSD(pb.api_usd)}`}
+								>
+									<div
+										class="h-full rounded-full transition-[width] duration-300"
+										style={`width: ${Math.max(pb.api_usd > 0 ? 2 : 0, (pb.api_usd / maxProviderUSD) * 100)}%; background-color: var(--chart-antigravity);`}
+									></div>
+								</div>
+								<div
+									class="h-2 w-full overflow-hidden rounded-full"
+									style="background-color: var(--track-bg);"
+									title={`${pb.provider} Plan paid: ${formatUSD(pb.paid_usd)}`}
+								>
+									<div
+										class="h-full rounded-full transition-[width] duration-300"
+										style={`width: ${Math.max(pb.paid_usd > 0 ? 2 : 0, (pb.paid_usd / maxProviderUSD) * 100)}%; background-color: var(--chart-codex);`}
+									></div>
+								</div>
+							</div>
+						</div>
+					{/each}
 				</div>
 			</Card>
 		{/if}
@@ -354,7 +390,11 @@
 </section>
 
 <!-- Static fixed-window panels: strictly decoupled from global rangeDays -->
-<section aria-labelledby="static-charts-heading" class="space-y-4 pt-2">
+<section
+	aria-labelledby="static-charts-heading"
+	class="space-y-4 pt-2"
+	style="content-visibility: auto; contain-intrinsic-size: 0 560px;"
+>
 	<div class="flex flex-wrap items-center justify-between gap-2">
 		<div>
 			<h2 id="static-charts-heading" class="text-lg font-semibold text-foreground">
