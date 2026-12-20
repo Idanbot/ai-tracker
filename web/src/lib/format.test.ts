@@ -8,7 +8,8 @@ import {
 	formatPct,
 	formatTokens,
 	formatUSD,
-	simulateHoursLeft
+	simulateHoursLeft,
+	stepDecimalValue
 } from './format';
 
 describe('format utilities', () => {
@@ -53,5 +54,14 @@ describe('format utilities', () => {
 		expect(simulateHoursLeft(50, 25)).toBe(2);
 		expect(simulateHoursLeft(50, 0)).toBe(0);
 		expect(simulateHoursLeft(-10, 5)).toBe(0);
+	});
+
+	it('steps decimal values accurately without floating point drift', () => {
+		expect(stepDecimalValue('5.70', 1, '0.01', '0')).toBe(5.71);
+		expect(stepDecimalValue('5.70', -1, '0.01', '0')).toBe(5.69);
+		expect(stepDecimalValue(0.1, 1, 0.1, 0)).toBe(0.2);
+		expect(stepDecimalValue(0, -1, 0.01, 0)).toBe(0);
+		expect(stepDecimalValue(100, 1, 1, 0, 100)).toBe(100);
+		expect(stepDecimalValue('', 1, '0.01', '0')).toBe(0.01);
 	});
 });

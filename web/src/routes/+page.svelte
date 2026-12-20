@@ -36,6 +36,7 @@
 		staticLoading: boolean;
 		models: DashboardPayload['models'];
 		roi: DashboardPayload['roi'];
+		buckets: DashboardPayload['buckets'];
 		rangeDays: RangeID;
 	};
 
@@ -419,6 +420,20 @@
 		}
 	}
 
+	async function updateBillingPlan(plan: SubscriptionPlan) {
+		try {
+			const res = await api.updateBillingPlan(plan);
+			if (dashboard) {
+				dashboard.billing_plans = res.plans;
+				dashboard.billing_summary = res.summary;
+			}
+			flash(`Updated ${plan.provider} (${plan.plan_name}).`);
+			await Promise.all([loadDashboard(rangeDays), loadStaticCharts()]);
+		} catch (e) {
+			flash(`Failed to update plan: ${e instanceof Error ? e.message : String(e)}`, true);
+		}
+	}
+
 	async function toggleBillingPresent(plan: SubscriptionPlan) {
 		try {
 			const nextPresent = !plan.is_present;
@@ -604,6 +619,7 @@
 						{staticLoading}
 						models={dashboard?.models ?? []}
 						roi={dashboard?.roi ?? []}
+						buckets={dashboard?.buckets ?? []}
 						{rangeDays}
 					/>
 				{:else}
@@ -676,6 +692,7 @@
 	plans={dashboard?.billing_plans ?? []}
 	summary={dashboard?.billing_summary}
 	onCreate={createBillingPlan}
+	onUpdate={updateBillingPlan}
 	onTogglePresent={toggleBillingPresent}
 	onDelete={deleteBillingPlan}
 />

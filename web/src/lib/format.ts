@@ -118,3 +118,31 @@ export function sourceLabel(src: string): string {
 			return 'Estimated';
 	}
 }
+
+export function stepDecimalValue(
+	current: string | number,
+	delta: 1 | -1,
+	stepAttr?: string | number | null,
+	minAttr?: string | number | null,
+	maxAttr?: string | number | null
+): number {
+	const parsedStep = stepAttr === 'any' || stepAttr === undefined || stepAttr === null || stepAttr === '' ? 1 : Number(stepAttr);
+	const step = Number.isFinite(parsedStep) && parsedStep > 0 ? parsedStep : 1;
+	const parsedCur = Number(current);
+	const base = Number.isFinite(parsedCur) ? parsedCur : minAttr !== undefined && minAttr !== null && minAttr !== '' && Number.isFinite(Number(minAttr)) ? Number(minAttr) : 0;
+
+	const stepStr = step.toString();
+	const decMatch = stepStr.includes('e-')
+		? Number(stepStr.split('e-')[1])
+		: (stepStr.split('.')[1]?.length ?? 0);
+	const scale = Math.pow(10, Math.min(6, decMatch));
+	let next = Math.round((base + delta * step) * scale) / scale;
+
+	if (minAttr !== undefined && minAttr !== null && minAttr !== '' && Number.isFinite(Number(minAttr))) {
+		next = Math.max(Number(minAttr), next);
+	}
+	if (maxAttr !== undefined && maxAttr !== null && maxAttr !== '' && Number.isFinite(Number(maxAttr))) {
+		next = Math.min(Number(maxAttr), next);
+	}
+	return next;
+}

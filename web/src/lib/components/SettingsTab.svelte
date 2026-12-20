@@ -158,7 +158,7 @@
 							<div class="grid gap-3 sm:grid-cols-4">
 								<div>
 									<Label for={`prov-price-${key}`}>Monthly ($)</Label>
-									<Input id={`prov-price-${key}`} type="number" step="0.5" bind:value={settings.providers[key].monthly_price_usd} class="mt-1" />
+									<Input id={`prov-price-${key}`} type="number" min="0" step="0.01" bind:value={settings.providers[key].monthly_price_usd} class="mt-1" />
 								</div>
 								<div>
 									<Label for={`prov-day-${key}`}>Billing day</Label>
