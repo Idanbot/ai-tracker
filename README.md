@@ -3,8 +3,8 @@
 [![CI](https://github.com/Idanbot/ai-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/Idanbot/ai-tracker/actions/workflows/ci.yml)
 [![Release](https://github.com/Idanbot/ai-tracker/actions/workflows/release.yml/badge.svg)](https://github.com/Idanbot/ai-tracker/actions/workflows/release.yml)
 [![Version](https://img.shields.io/badge/version-v0.1.0-0284c7)](https://github.com/Idanbot/ai-tracker/releases)
-[![Go](https://img.shields.io/badge/go-1.25-00ADD8?logo=go&logoColor=white)](go.mod)
-[![SvelteKit](https://img.shields.io/badge/SvelteKit-2-FF3E00?logo=svelte&logoColor=white)](web/package.json)
+[![Go](https://img.shields.io/badge/go-1.27-00ADD8?logo=go&logoColor=white)](go.mod)
+[![SvelteKit](https://img.shields.io/badge/SvelteKit-3-FF3E00?logo=svelte&logoColor=white)](web/package.json)
 [![Lighthouse Desktop](https://img.shields.io/badge/Lighthouse%20Desktop-100-16a34a)](.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-eab308)](LICENSE)
 
