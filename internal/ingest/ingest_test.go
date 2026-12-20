@@ -92,10 +92,10 @@ func TestParseCodexRolloutFile(t *testing.T) {
 	if len(res.Events) != 1 {
 		t.Fatalf("expected 1 event, got %d", len(res.Events))
 	}
-	if res.Events[0].Project != "demo" || res.Events[0].Effort != "high" || res.Events[0].ReasoningTokens != 300 {
-		t.Fatalf("unexpected event: %+v", res.Events[0])
+	if res.Events[0].Project != "demo" || res.Events[0].Effort != "high" || res.Events[0].InputTokens != 3000 || res.Events[0].CachedInputTokens != 2000 || res.Events[0].ReasoningTokens != 300 {
+		t.Fatalf("unexpected event (expected cached subtracted from input): %+v", res.Events[0])
 	}
-	if len(res.Snapshots) != 1 || !res.Snapshots[0].Has5hWindow || res.Snapshots[0].Used5hPct != 24.5 {
+	if len(res.Snapshots) != 1 || res.Snapshots[0].BucketGroup != "codex" || !res.Snapshots[0].Has5hWindow || res.Snapshots[0].Used5hPct != 24.5 {
 		t.Fatalf("unexpected snapshot: %+v", res.Snapshots)
 	}
 }
@@ -268,16 +268,23 @@ func TestParseRealAntigravityAndCodexFormats(t *testing.T) {
 	// Real Codex turn_context using "effort" instead of "reasoning_effort"
 	cxPath := filepath.Join(t.TempDir(), "rollout-real.jsonl")
 	cxData := `{"timestamp":"2026-12-20T15:00:00Z","type":"turn_context","payload":{"cwd":"/home/user/repo","model":"gpt-6.3-astra","effort":"max"}}
-{"timestamp":"2026-12-20T15:00:09Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":15020,"cached_input_tokens":9856,"output_tokens":175,"reasoning_output_tokens":0}}}}
+{"timestamp":"2026-12-20T15:00:09Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":15020,"cached_input_tokens":9856,"output_tokens":175,"reasoning_output_tokens":0}},"rate_limits":{"limit_id":"base_model_inference","primary":{"used_percent":71,"window_minutes":300}}}}
+{"timestamp":"2026-12-20T15:00:12Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20000,"cached_input_tokens":12000,"output_tokens":300,"reasoning_output_tokens":0}},"rate_limits":{"limit_id":"premium","primary":{"used_percent":10,"window_minutes":300}}}}
 `
 	if err := os.WriteFile(cxPath, []byte(cxData), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cxRes, err := ParseCodexRolloutFile(cxPath, "laptop", 0)
-	if err != nil || len(cxRes.Events) != 1 {
+	if err != nil || len(cxRes.Events) != 2 {
 		t.Fatalf("unexpected real codex parse: %+v err=%v", cxRes, err)
 	}
-	if cxRes.Events[0].Model != "gpt-6.3-astra" || cxRes.Events[0].Effort != "max" {
-		t.Fatalf("expected gpt-6.3-astra/max, got %+v", cxRes.Events[0])
+	if cxRes.Events[0].Model != "gpt-6.3-astra" || cxRes.Events[0].Effort != "max" || cxRes.Events[0].InputTokens != 5164 || cxRes.Events[0].CachedInputTokens != 9856 {
+		t.Fatalf("expected gpt-6.3-astra/max with uncached=5164, got %+v", cxRes.Events[0])
+	}
+	if cxRes.Events[1].InputTokens != 8000 || cxRes.Events[1].CachedInputTokens != 12000 {
+		t.Fatalf("expected delta uncached=8000, got %+v", cxRes.Events[1])
+	}
+	if len(cxRes.Snapshots) != 0 {
+		t.Fatalf("expected secondary limit_id snapshots skipped, got %+v", cxRes.Snapshots)
 	}
 }

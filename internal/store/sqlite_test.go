@@ -200,4 +200,44 @@ func TestStoreIdempotentUsageAndSnapshots(t *testing.T) {
 	if err != nil || len(snapsSince) != 1 {
 		t.Fatalf("unexpected snapshots since: %+v err=%v", snapsSince, err)
 	}
+
+	// Authoritative snapshot filtering & HasOfficialQuotaSnapshot
+	hasOff, err := s.HasOfficialQuotaSnapshot("codex")
+	if err != nil || !hasOff {
+		t.Fatalf("expected HasOfficialQuotaSnapshot(codex)=true, got %v err=%v", hasOff, err)
+	}
+	hasOffOC, err := s.HasOfficialQuotaSnapshot("opencode")
+	if err != nil || hasOffOC {
+		t.Fatalf("expected HasOfficialQuotaSnapshot(opencode)=false, got %v err=%v", hasOffOC, err)
+	}
+	filtered := FilterAuthoritativeSnapshots([]QuotaSnapshot{
+		{Provider: "codex", BucketGroup: "base_model_inference", Source: "local_jsonl"},
+		{Provider: "codex", BucketGroup: "codex", Source: "official_poll"},
+		{Provider: "opencode", BucketGroup: "opencode-go", Source: "local_jsonl"},
+	})
+	if len(filtered) != 2 || filtered[0].BucketGroup != "codex" || filtered[1].Provider != "opencode" {
+		t.Fatalf("unexpected FilterAuthoritativeSnapshots result: %+v", filtered)
+	}
+
+	// Recent activity, cadence, earliest, total sessions, all-time totals
+	rec, err := s.RecentProviderActivity(now.Add(-5 * time.Minute))
+	if err != nil || rec["codex"].EventsCount != 1 || rec["codex"].TokensCount != 14500 || rec["codex"].ActiveModel != "gpt-6.2-sol" {
+		t.Fatalf("unexpected recent activity: %+v err=%v", rec, err)
+	}
+	hourly, weekday, err := s.ListHourlyAndWeekdayCadence(now.Add(-24*time.Hour), time.UTC)
+	if err != nil || len(hourly) != 24 || len(weekday) != 7 || hourly[12].Tokens != 14500 || weekday[int(now.Weekday())].ActiveDays != 1 {
+		t.Fatalf("unexpected cadence: h[12]=%+v w=%+v err=%v", hourly[12], weekday[int(now.Weekday())], err)
+	}
+	earliest, err := s.EarliestEventByProvider()
+	if err != nil || earliest["codex"].Unix() != now.Unix() {
+		t.Fatalf("unexpected earliest map: %+v err=%v", earliest, err)
+	}
+	sessCnt, err := s.TotalSessionsCount()
+	if err != nil || sessCnt != 1 {
+		t.Fatalf("expected 1 total session, got %d err=%v", sessCnt, err)
+	}
+	allTotals, err := s.TotalEventsAndTokensByProvider()
+	if err != nil || allTotals["codex"].TotalTokens != 14500 || allTotals["codex"].TotalEvents != 1 {
+		t.Fatalf("unexpected all-time totals: %+v err=%v", allTotals, err)
+	}
 }

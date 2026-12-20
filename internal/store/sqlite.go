@@ -1218,6 +1218,184 @@ func (s *Store) ListDailyTokenSeriesSince(since time.Time) ([]DailyTokenPoint, e
 	return out, rows.Err()
 }
 
+// HasOfficialQuotaSnapshot reports whether provider has at least one non-local_jsonl quota snapshot.
+func (s *Store) HasOfficialQuotaSnapshot(provider string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var exists int
+	err := s.db.QueryRow(`
+		SELECT EXISTS(SELECT 1 FROM quota_snapshots WHERE provider = ? AND source != 'local_jsonl')`,
+		provider).Scan(&exists)
+	return exists == 1, err
+}
+
+// FilterAuthoritativeSnapshots omits local_jsonl snapshots for any provider that already has
+// at least one authoritative (official_poll / manual_calibration / etc.) snapshot.
+func FilterAuthoritativeSnapshots(snaps []QuotaSnapshot) []QuotaSnapshot {
+	hasAuth := make(map[string]bool, len(snaps))
+	for _, sn := range snaps {
+		if sn.Source != "local_jsonl" {
+			hasAuth[sn.Provider] = true
+		}
+	}
+	out := make([]QuotaSnapshot, 0, len(snaps))
+	for _, sn := range snaps {
+		if sn.Source == "local_jsonl" && hasAuth[sn.Provider] {
+			continue
+		}
+		out = append(out, sn)
+	}
+	return out
+}
+
+// RecentProviderActivity summarizes usage events with ts >= since grouped by provider.
+func (s *Store) RecentProviderActivity(since time.Time) (map[string]ProviderRecentActivity, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`
+		SELECT provider, ts, model,
+		       (input_tokens + cached_input_tokens + output_tokens + reasoning_tokens)
+		FROM usage_events
+		WHERE ts >= ?
+		ORDER BY ts ASC`, since.UTC().Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]ProviderRecentActivity{}
+	for rows.Next() {
+		var prov, model string
+		var ts int64
+		var toks int64
+		if err := rows.Scan(&prov, &ts, &model, &toks); err != nil {
+			return nil, err
+		}
+		a := out[prov]
+		a.EventsCount++
+		a.TokensCount += toks
+		evTime := time.Unix(ts, 0).UTC()
+		if evTime.After(a.LastEventAt) || evTime.Equal(a.LastEventAt) {
+			a.LastEventAt = evTime
+			if model != "" && model != "default" {
+				a.ActiveModel = model
+			}
+		}
+		out[prov] = a
+	}
+	return out, rows.Err()
+}
+
+// ListHourlyAndWeekdayCadence aggregates token volume by local hour-of-day (0..23) and weekday (0=Sun..6=Sat).
+func (s *Store) ListHourlyAndWeekdayCadence(since time.Time, loc *time.Location) ([]HourlyCadencePoint, []WeekdayCadencePoint, error) {
+	if loc == nil {
+		loc = time.UTC
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`
+		SELECT ts, (input_tokens + cached_input_tokens + output_tokens + reasoning_tokens)
+		FROM usage_events
+		WHERE ts >= ?`, since.UTC().Unix())
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+
+	hourly := make([]HourlyCadencePoint, 24)
+	for i := range hourly {
+		hourly[i].Hour = i
+	}
+	weekday := make([]WeekdayCadencePoint, 7)
+	for i := range weekday {
+		weekday[i].Weekday = i
+	}
+	daySeen := make([]map[string]bool, 7)
+	for i := range daySeen {
+		daySeen[i] = map[string]bool{}
+	}
+
+	for rows.Next() {
+		var ts, toks int64
+		if err := rows.Scan(&ts, &toks); err != nil {
+			return nil, nil, err
+		}
+		lt := time.Unix(ts, 0).In(loc)
+		h := lt.Hour()
+		wd := int(lt.Weekday())
+		hourly[h].Tokens += toks
+		hourly[h].Events++
+		weekday[wd].Tokens += toks
+		daySeen[wd][lt.Format("2006-01-02")] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	for i := range weekday {
+		weekday[i].ActiveDays = len(daySeen[i])
+	}
+	return hourly, weekday, nil
+}
+
+// EarliestEventByProvider returns the timestamp of the earliest usage event per provider.
+func (s *Store) EarliestEventByProvider() (map[string]time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`SELECT provider, MIN(ts) FROM usage_events GROUP BY provider`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var prov string
+		var minTS sql.NullInt64
+		if err := rows.Scan(&prov, &minTS); err != nil {
+			return nil, err
+		}
+		if minTS.Valid {
+			out[prov] = time.Unix(minTS.Int64, 0).UTC()
+		}
+	}
+	return out, rows.Err()
+}
+
+// TotalSessionsCount returns the all-time count of distinct non-empty session IDs.
+func (s *Store) TotalSessionsCount() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(DISTINCT provider || ':' || session_id) FROM usage_events WHERE session_id != ''`).Scan(&n)
+	return n, err
+}
+
+// TotalEventsAndTokensByProvider returns all-time local aggregates per provider.
+func (s *Store) TotalEventsAndTokensByProvider() (map[string]ProviderAllTimeTotals, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`
+		SELECT provider,
+		       COALESCE(SUM(input_tokens + cached_input_tokens + output_tokens + reasoning_tokens), 0),
+		       COUNT(*),
+		       COALESCE(SUM(input_tokens), 0),
+		       COALESCE(SUM(cached_input_tokens), 0),
+		       COALESCE(SUM(api_equiv_usd), 0)
+		FROM usage_events
+		GROUP BY provider`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]ProviderAllTimeTotals{}
+	for rows.Next() {
+		var p ProviderAllTimeTotals
+		if err := rows.Scan(&p.Provider, &p.TotalTokens, &p.TotalEvents, &p.InputTokens, &p.CachedToks, &p.APIUSD); err != nil {
+			return nil, err
+		}
+		out[p.Provider] = p
+	}
+	return out, rows.Err()
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }

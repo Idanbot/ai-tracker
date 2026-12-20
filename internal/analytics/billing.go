@@ -136,3 +136,106 @@ func ComputeBillingSummary(cfg *config.Config, plans []store.SubscriptionPlan, n
 	})
 	return out
 }
+
+// PlanCostForPeriod returns the actual subscription cost for provider over [since, now].
+// If manual subscription_plans exist for the provider:
+//   - when isAll is true, returns the exact cumulative spend across all elapsed months (matching Total Spent).
+//   - when bounded, prorates overlapping calendar months using the active plan rate(s) in each month.
+//
+// If no manual history exists, it falls back to configured monthly_price_usd scaled by fallbackDays / 30.
+func PlanCostForPeriod(
+	cfg *config.Config,
+	plans []store.SubscriptionPlan,
+	provider string,
+	since, now time.Time,
+	isAll bool,
+	fallbackDays float64,
+) (cost float64, usedManual bool, monthsPaid int) {
+	prov := strings.ToLower(strings.TrimSpace(provider))
+	var matched []store.SubscriptionPlan
+	for _, pl := range plans {
+		if pl.MonthlyPriceUSD < 0 {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(pl.Provider)) == prov {
+			matched = append(matched, pl)
+		}
+	}
+	if len(matched) == 0 {
+		if fallbackDays <= 0 {
+			fallbackDays = 30.0
+		}
+		var monthly float64
+		if pc, ok := cfg.Providers[prov]; ok {
+			monthly = pc.MonthlyPriceUSD
+		}
+		months := int(fallbackDays / 30.0)
+		if months < 1 {
+			months = 1
+		}
+		return monthly * (fallbackDays / 30.0), false, months
+	}
+
+	usedManual = true
+	if isAll {
+		for _, pl := range matched {
+			m := InclusiveMonthsElapsed(pl.StartMonth, pl.EndMonth, pl.IsPresent, now)
+			monthsPaid += m
+			cost += float64(m) * pl.MonthlyPriceUSD
+		}
+		return cost, usedManual, monthsPaid
+	}
+
+	sinceUTC := since.UTC()
+	nowUTC := now.UTC()
+	if !nowUTC.After(sinceUTC) {
+		return 0, usedManual, 0
+	}
+	nowIdx := nowUTC.Year()*12 + int(nowUTC.Month()) - 1
+	startCur := time.Date(sinceUTC.Year(), sinceUTC.Month(), 1, 0, 0, 0, 0, time.UTC)
+	endCur := time.Date(nowUTC.Year(), nowUTC.Month(), 1, 0, 0, 0, 0, time.UTC)
+	for cur := startCur; !cur.After(endCur); cur = cur.AddDate(0, 1, 0) {
+		mEnd := cur.AddDate(0, 1, 0)
+		daysInMonth := mEnd.Sub(cur).Hours() / 24.0
+		oStart := sinceUTC
+		if cur.After(oStart) {
+			oStart = cur
+		}
+		oEnd := nowUTC
+		if mEnd.Before(oEnd) {
+			oEnd = mEnd
+		}
+		overlapDays := oEnd.Sub(oStart).Hours() / 24.0
+		if overlapDays <= 0 || daysInMonth <= 0 {
+			continue
+		}
+		ymIdx := cur.Year()*12 + int(cur.Month()) - 1
+		var rate float64
+		for _, pl := range matched {
+			sy, sm, serr := ParseYearMonth(pl.StartMonth)
+			if serr != nil {
+				continue
+			}
+			sIdx := sy*12 + (sm - 1)
+			eIdx := nowIdx
+			if !pl.IsPresent && strings.TrimSpace(pl.EndMonth) != "" {
+				py, pm, perr := ParseYearMonth(pl.EndMonth)
+				if perr != nil {
+					continue
+				}
+				cand := py*12 + (pm - 1)
+				if cand < eIdx {
+					eIdx = cand
+				}
+			}
+			if ymIdx >= sIdx && ymIdx <= eIdx {
+				rate += pl.MonthlyPriceUSD
+			}
+		}
+		if rate > 0 {
+			monthsPaid++
+			cost += (overlapDays / daysInMonth) * rate
+		}
+	}
+	return cost, usedManual, monthsPaid
+}

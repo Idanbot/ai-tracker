@@ -49,4 +49,25 @@ func TestInclusiveMonthsElapsedAndBillingSummary(t *testing.T) {
 	if sum.TotalMonthsPaid != 19 {
 		t.Fatalf("expected 19 total months paid, got %d", sum.TotalMonthsPaid)
 	}
+
+	// PlanCostForPeriod: isAll returns exact billing history total ($12 for 2 months at $6/mo)
+	studentPlans := []store.SubscriptionPlan{
+		{ID: 1, Provider: "antigravity", PlanName: "Pro Student", MonthlyPriceUSD: 6, StartMonth: "2026-11", IsPresent: true},
+	}
+	costAll, usedManual, months := PlanCostForPeriod(cfg, studentPlans, "antigravity", time.Unix(0, 0).UTC(), now, true, 300)
+	if !usedManual || months != 2 || costAll != 12 {
+		t.Fatalf("expected manual all-time cost=12 (2m), got cost=%.2f used=%v months=%d", costAll, usedManual, months)
+	}
+
+	// Bounded 30d window (Nov 20..Dec 20): 10/30 of Nov + 20/31 of Dec (approx 0.978 * $6 ≈ $5.87)
+	cost30, used30, m30 := PlanCostForPeriod(cfg, studentPlans, "antigravity", now.AddDate(0, 0, -30), now, false, 30)
+	if !used30 || m30 != 2 || cost30 < 5.5 || cost30 > 6.5 {
+		t.Fatalf("expected prorated 30d student cost ~$5.87, got %.2f (months=%d used=%v)", cost30, m30, used30)
+	}
+
+	// Fallback when provider has no manual history
+	costFB, usedFB, _ := PlanCostForPeriod(cfg, studentPlans, "codex", now.AddDate(0, 0, -30), now, false, 30)
+	if usedFB || costFB != 20 {
+		t.Fatalf("expected fallback cost=20, got %.2f used=%v", costFB, usedFB)
+	}
 }

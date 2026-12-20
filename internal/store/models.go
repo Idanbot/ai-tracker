@@ -187,3 +187,35 @@ type DailyTokenPoint struct {
 	Total     int64   `json:"total"`
 	APIUSD    float64 `json:"api_usd"`
 }
+
+// ProviderRecentActivity summarizes very recent usage activity (e.g., last 5 minutes) for a provider.
+type ProviderRecentActivity struct {
+	LastEventAt time.Time `json:"last_event_at"`
+	EventsCount int       `json:"events_count"`
+	TokensCount int64     `json:"tokens_count"`
+	ActiveModel string    `json:"active_model"`
+}
+
+// HourlyCadencePoint aggregates token volume and events by local hour-of-day (0..23).
+type HourlyCadencePoint struct {
+	Hour   int   `json:"hour"`
+	Tokens int64 `json:"tokens"`
+	Events int   `json:"events"`
+}
+
+// WeekdayCadencePoint aggregates token volume and active days by local weekday (0=Sun..6=Sat).
+type WeekdayCadencePoint struct {
+	Weekday    int   `json:"weekday"`
+	Tokens     int64 `json:"tokens"`
+	ActiveDays int   `json:"active_days"`
+}
+
+// ProviderAllTimeTotals holds cumulative local usage counts for a provider.
+type ProviderAllTimeTotals struct {
+	Provider    string  `json:"provider"`
+	TotalTokens int64   `json:"total_tokens"`
+	TotalEvents int     `json:"total_events"`
+	InputTokens int64   `json:"input_tokens"`
+	CachedToks  int64   `json:"cached_tokens"`
+	APIUSD      float64 `json:"api_usd"`
+}

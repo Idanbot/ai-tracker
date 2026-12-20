@@ -137,7 +137,11 @@ func ParseCodexRolloutFile(path, hostID string, startOffset int64) (BatchResult,
 					lastTotalOut = tu.OutputTokens
 					lastTotalReason = tu.ReasoningOutputTokens
 				}
-				if lineStart >= startOffset && (inTok > 0 || outTok > 0 || cacheTok > 0 || reasonTok > 0) {
+				// In Codex rollout JSONL, input_tokens INCLUDES cached_input_tokens
+				// (verified: input_tokens + output_tokens == total_tokens).
+				// Subtract cached_input_tokens so local totals match official account totals.
+				uncachedIn := max64(0, inTok-cacheTok)
+				if lineStart >= startOffset && (uncachedIn > 0 || outTok > 0 || cacheTok > 0 || reasonTok > 0) {
 					result.Events = append(result.Events, store.UsageEvent{
 						Provider:          "codex",
 						EventID:           stableID("codex-jsonl", path, strconv.FormatInt(lineIdx, 10)),
@@ -148,7 +152,7 @@ func ParseCodexRolloutFile(path, hostID string, startOffset int64) (BatchResult,
 						Project:           project,
 						Model:             normalizeModel(model),
 						Effort:            normalizeEffort(effort),
-						InputTokens:       inTok,
+						InputTokens:       uncachedIn,
 						CachedInputTokens: cacheTok,
 						OutputTokens:      outTok,
 						ReasoningTokens:   reasonTok,
@@ -156,10 +160,14 @@ func ParseCodexRolloutFile(path, hostID string, startOffset int64) (BatchResult,
 					})
 				}
 				if lineStart >= startOffset && ep.RateLimits != nil {
+					limitID := strings.TrimSpace(ep.RateLimits.LimitID)
+					if limitID != "" && !strings.EqualFold(limitID, "codex") {
+						continue
+					}
 					snap := store.QuotaSnapshot{
 						TS:          ts,
 						Provider:    "codex",
-						BucketGroup: firstNonEmpty(ep.RateLimits.LimitID, "codex"),
+						BucketGroup: "codex",
 						PlanType:    ep.RateLimits.PlanType,
 						Source:      "local_jsonl",
 					}

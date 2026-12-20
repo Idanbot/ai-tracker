@@ -32,7 +32,10 @@ type ProviderROISummary struct {
 	Provider             string  `json:"provider"`
 	MonthlyPriceUSD      float64 `json:"monthly_price_usd"`
 	PeriodPlanCostUSD    float64 `json:"period_plan_cost_usd"`
+	PlanCostSource       string  `json:"plan_cost_source"` // billing_history | estimated_rate
+	PlanMonthsPaid       int     `json:"plan_months_paid"`
 	TrackedAPIEquivUSD   float64 `json:"tracked_api_equiv_usd"`
+	CacheSavedUSD        float64 `json:"cache_saved_usd"`
 	TrackedQuotaShare    float64 `json:"tracked_quota_share"`
 	QuotaAdjustedCostUSD float64 `json:"quota_adjusted_cost_usd"`
 	RawEffectiveRatio    float64 `json:"raw_effective_ratio"`
@@ -40,6 +43,13 @@ type ProviderROISummary struct {
 	ROIMultiplier        float64 `json:"roi_multiplier"`
 	SavingsPct           float64 `json:"savings_pct"`
 	ExternalWeeklyPct    float64 `json:"external_weekly_pct"`
+}
+
+// PlanCostMeta carries an actual period subscription cost derived from billing history.
+type PlanCostMeta struct {
+	CostUSD    float64
+	Source     string // billing_history | estimated_rate
+	MonthsPaid int
 }
 
 // EventAPICost computes API list-price equivalent USD for a UsageEvent.
@@ -60,6 +70,19 @@ func ComputeCostAndROI(
 	trackedWeeklyPctByProvider map[string]float64,
 	periodDays float64,
 ) (map[string]ProviderROISummary, []ModelCostRow) {
+	return ComputeCostAndROIWithPlanCosts(cfg, events, externalWeeklyByProvider, trackedWeeklyPctByProvider, periodDays, nil)
+}
+
+// ComputeCostAndROIWithPlanCosts behaves like ComputeCostAndROI but lets callers supply
+// billing-backed per-provider plan costs (e.g. from subscription_plans history).
+func ComputeCostAndROIWithPlanCosts(
+	cfg *config.Config,
+	events []store.UsageEvent,
+	externalWeeklyByProvider map[string]float64,
+	trackedWeeklyPctByProvider map[string]float64,
+	periodDays float64,
+	planMetaByProvider map[string]PlanCostMeta,
+) (map[string]ProviderROISummary, []ModelCostRow) {
 	if periodDays <= 0 {
 		periodDays = 30.0
 	}
@@ -68,17 +91,21 @@ func ComputeCostAndROI(
 	type aggKey struct{ provider, model, effort string }
 	rowsMap := map[aggKey]*ModelCostRow{}
 	apiByProv := map[string]float64{}
+	cacheSavedByProv := map[string]float64{}
 
 	for _, e := range events {
+		p := cfg.LookupPrice(e.Provider, e.Model)
 		apiCost := e.APIEquivUSD
 		if apiCost <= 0 {
 			apiCost = EventAPICost(cfg, e)
 		}
 		apiByProv[e.Provider] += apiCost
+		if e.CachedInputTokens > 0 && p.InputPer1M > p.CachedInputPer1M {
+			cacheSavedByProv[e.Provider] += (float64(e.CachedInputTokens) / 1_000_000.0) * (p.InputPer1M - p.CachedInputPer1M)
+		}
 		k := aggKey{e.Provider, e.Model, e.Effort}
 		r, ok := rowsMap[k]
 		if !ok {
-			p := cfg.LookupPrice(e.Provider, e.Model)
 			r = &ModelCostRow{
 				Provider:          e.Provider,
 				Model:             e.Model,
@@ -99,6 +126,18 @@ func ComputeCostAndROI(
 	rois := map[string]ProviderROISummary{}
 	for provName, pc := range cfg.Providers {
 		periodCost := pc.MonthlyPriceUSD * scale
+		costSource := "estimated_rate"
+		monthsPaid := int(scale)
+		if monthsPaid < 1 {
+			monthsPaid = 1
+		}
+		if meta, ok := planMetaByProvider[provName]; ok {
+			periodCost = meta.CostUSD
+			if meta.Source != "" {
+				costSource = meta.Source
+			}
+			monthsPaid = meta.MonthsPaid
+		}
 		trackedAPI := apiByProv[provName]
 		extPct := externalWeeklyByProvider[provName]
 		trackedPct := trackedWeeklyPctByProvider[provName]
@@ -122,7 +161,10 @@ func ComputeCostAndROI(
 			Provider:             provName,
 			MonthlyPriceUSD:      pc.MonthlyPriceUSD,
 			PeriodPlanCostUSD:    periodCost,
+			PlanCostSource:       costSource,
+			PlanMonthsPaid:       monthsPaid,
 			TrackedAPIEquivUSD:   trackedAPI,
+			CacheSavedUSD:        cacheSavedByProv[provName],
 			TrackedQuotaShare:    share,
 			QuotaAdjustedCostUSD: adjPlanCost,
 			RawEffectiveRatio:    rawRatio,

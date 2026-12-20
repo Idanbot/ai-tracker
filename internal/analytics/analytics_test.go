@@ -214,4 +214,17 @@ func TestCostAndWorkEstimates(t *testing.T) {
 	if math.Abs(work[0].Pct5hPerHour-120) > 2 {
 		t.Fatalf("expected ~120%%/hr 5h burn rate, got %v", work[0].Pct5hPerHour)
 	}
+
+	// Verify billing-backed plan cost override + cache savings calculation.
+	events[0].CachedInputTokens = 2_000_000
+	rois2, _ := ComputeCostAndROIWithPlanCosts(cfg, events, nil, nil, 30, map[string]PlanCostMeta{
+		"codex": {CostUSD: 6, Source: "billing_history", MonthsPaid: 1},
+	})
+	r2 := rois2["codex"]
+	if r2.PlanCostSource != "billing_history" || r2.PeriodPlanCostUSD != 6 || r2.PlanMonthsPaid != 1 {
+		t.Fatalf("expected billing_history override cost=6, got %+v", r2)
+	}
+	if r2.CacheSavedUSD <= 0 {
+		t.Fatalf("expected positive CacheSavedUSD, got %v", r2.CacheSavedUSD)
+	}
 }
