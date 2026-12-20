@@ -5,7 +5,7 @@
 [![Version](https://img.shields.io/badge/version-v0.1.0-0284c7)](https://github.com/Idanbot/ai-tracker/releases)
 [![Go](https://img.shields.io/badge/go-1.25-00ADD8?logo=go&logoColor=white)](go.mod)
 [![SvelteKit](https://img.shields.io/badge/SvelteKit-2-FF3E00?logo=svelte&logoColor=white)](web/package.json)
-[![Lighthouse](https://img.shields.io/badge/Lighthouse-98--100-16a34a)](.github/workflows/ci.yml)
+[![Lighthouse](https://img.shields.io/badge/Lighthouse-93--100-16a34a)](.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-eab308)](LICENSE)
 
 Self-hosted, ToS-safe usage tracker, quota reset planner, real effective `$/1M` cost analyzer, and 1-hour active work estimator for **Codex Plus**, **Google AI Pro (Antigravity)**, **OpenCode Go** (including **Hermes Agent**), and future providers (`claude`).
@@ -83,7 +83,7 @@ make lighthouse  # Run mobile & desktop Lighthouse audit against demo-seeded hub
 make gitleaks    # Run gitleaks secret scan across repo history
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) runs **gitleaks + PII guard**, **Go vet/test/build**, **svelte-check + Vitest + SvelteKit build**, **mobile & desktop Lighthouse gates** (`>= 95` all categories, `CLS <= 0.05`), and **Docker Compose / Dockerfile build validation** on every push and PR to `main`. Tagged releases (`v*.*.*`) publish cross-platform `linux/amd64` and `linux/arm64` binaries plus the static web bundle and `SHA256SUMS.txt` via `.github/workflows/release.yml`.
+GitHub Actions (`.github/workflows/ci.yml`) runs **gitleaks + PII guard**, **Go vet/test/build**, **svelte-check + Vitest + SvelteKit build**, **mobile & desktop Lighthouse gates** (`Desktop >= 95 / Mobile >= 90, A11y/BP/SEO >= 95, CLS <= 0.05`), and **Docker Compose / Dockerfile build validation** on every push and PR to `main`. Tagged releases (`v*.*.*`) publish cross-platform `linux/amd64` and `linux/arm64` binaries plus the static web bundle and `SHA256SUMS.txt` via `.github/workflows/release.yml`.
 
 ## Privacy & ToS Safety Guarantee
 

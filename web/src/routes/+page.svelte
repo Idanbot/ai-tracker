@@ -457,7 +457,7 @@
 	}
 
 	onMount(() => {
-		void refreshAll();
+		void loadDashboard();
 		const tick = window.setInterval(() => {
 			nowMs = Date.now();
 		}, 1000);

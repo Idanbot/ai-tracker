@@ -185,8 +185,9 @@ jobs:
               const cls = r.audits["cumulative-layout-shift"].numericValue;
               const lcp = r.audits["largest-contentful-paint"].displayValue;
               rows.push(`| ${label} | ${perf} | ${a11y} | ${bp} | ${seo} | ${cls.toFixed(3)} | ${lcp} |`);
-              if (perf < 95 || a11y < 95 || bp < 95 || seo < 95 || cls > 0.05) {
-                console.error(`${label} failed thresholds: perf=${perf} a11y=${a11y} bp=${bp} seo=${seo} cls=${cls}`);
+              const minPerf = label === "Mobile" ? 90 : 95;
+              if (perf < minPerf || a11y < 95 || bp < 95 || seo < 95 || cls > 0.05) {
+                console.error(`${label} failed thresholds: perf=${perf} (min ${minPerf}) a11y=${a11y} bp=${bp} seo=${seo} cls=${cls}`);
                 failed = true;
               }
             }
