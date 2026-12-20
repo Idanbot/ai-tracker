@@ -94,6 +94,7 @@ jobs:
       - name: Run yamllint
         run: |
           pipx install yamllint || pip install --user yamllint
+          export PATH="$HOME/.local/bin:$PATH"
           yamllint -c .yamllint.yml .github/ config.example.yaml deploy/
 
       - name: Lint Dockerfile with hadolint

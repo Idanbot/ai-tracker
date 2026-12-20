@@ -24,6 +24,8 @@ ARG INSTALL_CLAUDE=false
 ARG PUID=1000
 ARG PGID=1000
 
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates tzdata curl \
     && rm -rf /var/lib/apt/lists/*
@@ -35,12 +37,13 @@ RUN if [ "$INSTALL_CODEX" = "true" ] || [ "$INSTALL_OPENCODE" = "true" ] || [ "$
       rm -rf /var/lib/apt/lists/*; \
     fi
 
+# hadolint ignore=DL3016
 RUN if [ "$INSTALL_CODEX" = "true" ]; then npm install -g @openai/codex; fi && \
     if [ "$INSTALL_OPENCODE" = "true" ]; then npm install -g opencode-ai; fi && \
     if [ "$INSTALL_CLAUDE" = "true" ]; then npm install -g @anthropic-ai/claude-code; fi
 
 RUN groupadd -g "${PGID}" tracker || true && \
-    useradd -m -u "${PUID}" -g "${PGID}" -s /bin/sh tracker || true && \
+    useradd -l -m -u "${PUID}" -g "${PGID}" -s /bin/sh tracker || true && \
     mkdir -p /data /srv/web /etc/ai-tracker /home/tracker/.codex /home/tracker/.gemini /home/tracker/.local/share/opencode /home/tracker/.claude /mnt/hermes && \
     chown -R "${PUID}:${PGID}" /data /srv/web /home/tracker
 

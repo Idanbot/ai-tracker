@@ -76,10 +76,6 @@ func TestExporterEmitsLowCardinalityMetrics(t *testing.T) {
 
 func TestGrafanaDashboardsValidAndReferenceKnownMetrics(t *testing.T) {
 	exp := NewExporter()
-	mfs, err := exp.registry.Gather()
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Trigger a refresh on an empty temp DB so every registered gauge family appears in mfs.
 	s, err := store.Open(filepath.Join(t.TempDir(), "g.db"))
 	if err != nil {
@@ -107,7 +103,7 @@ func TestGrafanaDashboardsValidAndReferenceKnownMetrics(t *testing.T) {
 	})
 	_ = s.UpsertProviderAccountSummary(store.ProviderAccountSummary{Provider: "codex", LifetimeTokens: 100, CurrentStreakDays: 2})
 	exp.Refresh(s, cfg, now)
-	mfs, err = exp.registry.Gather()
+	mfs, err := exp.registry.Gather()
 	if err != nil {
 		t.Fatal(err)
 	}

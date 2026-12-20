@@ -66,7 +66,7 @@ func WithSnapshot(dbPath string, fn func(db *sql.DB) error) error {
 	if err != nil {
 		return fmt.Errorf("create temp snapshot dir: %w", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	baseName := filepath.Base(dbPath)
 	dstDB := filepath.Join(tmpDir, baseName)
