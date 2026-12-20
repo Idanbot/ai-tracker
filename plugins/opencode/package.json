@@ -1,0 +1,8 @@
+{
+  "name": "opencode-ai-tracker-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./index.ts",
+  "description": "Passive OpenCode plugin forwarding allowance and retry-after headers to ai-tracker-hub."
+}

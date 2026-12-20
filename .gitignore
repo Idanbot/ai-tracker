@@ -1,0 +1,41 @@
+# Secrets & local config
+.env
+.env.*
+!.env.example
+config.yaml
+agent.yaml
+docker-compose.override.yml
+docker-compose.override.yaml
+deploy/docker-compose.override.yml
+deploy/docker-compose.override.yaml
+*.local
+
+# Databases & runtime data
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+data/
+deploy/data/
+*.log
+
+# Build, test & audit artifacts
+bin/
+dist/
+coverage.*
+lighthouse-report.*
+.lighthouseci/
+lh-*.json
+
+# Node / SvelteKit
+node_modules/
+web/node_modules/
+web/build/
+web/.svelte-kit/
+plugins/opencode/node_modules/
+plugins/opencode/dist/
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/

@@ -1,0 +1,67 @@
+{
+  "uid": "ai-tracker-models",
+  "title": "AI Tracker — Models, Real Cost & 1h Work",
+  "tags": ["ai-tracker", "models", "cost"],
+  "timezone": "browser",
+  "refresh": "1m",
+  "time": { "from": "now-30d", "to": "now" },
+  "schemaVersion": 39,
+  "panels": [
+    {
+      "id": 1,
+      "title": "API-Equivalent Value by Model & Effort (USD)",
+      "type": "bargauge",
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (provider, model, effort) (ai_tracker_api_equivalent_usd_total)",
+          "legendFormat": "{{provider}} {{model}} ({{effort}})"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "currencyUSD" } }
+    },
+    {
+      "id": 2,
+      "title": "Tokens Tracked by Type",
+      "type": "timeseries",
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (provider, token_type) (ai_tracker_tokens_total)",
+          "legendFormat": "{{provider}} ({{token_type}})"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Real Effective USD / 1M Tokens (Quota-Adjusted)",
+      "type": "table",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "ai_tracker_effective_usd_per_1m_tokens{mode=\"quota_adjusted\"}",
+          "legendFormat": "{{provider}} {{model}} ({{effort}}) {{direction}}",
+          "instant": true
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "currencyUSD" } }
+    },
+    {
+      "id": 4,
+      "title": "1-Hour Active Work Burn (% of 5h Window / hr)",
+      "type": "bargauge",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "ai_tracker_work_pct_5h_per_hour",
+          "legendFormat": "{{provider}} {{model}} ({{effort}})"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percent" } }
+    }
+  ]
+}

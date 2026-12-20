@@ -1,0 +1,131 @@
+{
+  "uid": "ai-tracker-overview",
+  "title": "AI Tracker — Quotas & Resets",
+  "tags": ["ai-tracker", "quotas"],
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": { "from": "now-7d", "to": "now" },
+  "schemaVersion": 39,
+  "panels": [
+    {
+      "id": 1,
+      "title": "5-Hour Quota Used (Forward Estimated %)",
+      "type": "gauge",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "ai_tracker_quota_estimated_percent{window=\"5h\"}",
+          "legendFormat": "{{provider}} / {{bucket_group}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 75 },
+              { "color": "red", "value": 90 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "Weekly Quota Used (Forward Estimated %)",
+      "type": "gauge",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "ai_tracker_quota_estimated_percent{window=\"weekly\"}",
+          "legendFormat": "{{provider}} / {{bucket_group}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 80 },
+              { "color": "red", "value": 95 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "title": "Seconds Until Reset",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 12, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "ai_tracker_quota_seconds_until_reset",
+          "legendFormat": "{{provider}} {{bucket_group}} ({{window}})"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 4,
+      "title": "Full 5h Resets Needed (<5% Goal) vs Fitting Blocks",
+      "type": "bargauge",
+      "gridPos": { "h": 6, "w": 12, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "ai_tracker_planner_5h_resets_needed",
+          "legendFormat": "Needed: {{provider}}/{{bucket_group}}"
+        },
+        {
+          "expr": "ai_tracker_planner_5h_blocks_fitting",
+          "legendFormat": "Fitting: {{provider}}/{{bucket_group}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "External / Untracked Quota Drift (%)",
+      "type": "timeseries",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 14 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "ai_tracker_external_untracked_percent_total",
+          "legendFormat": "{{provider}} {{bucket_group}} ({{window}})"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percent" } }
+    },
+    {
+      "id": 6,
+      "title": "Provider Health & CLI Update Flags",
+      "type": "table",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 14 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "ai_tracker_provider_auth_ok",
+          "legendFormat": "auth_ok {{provider}}",
+          "instant": true
+        },
+        {
+          "expr": "ai_tracker_provider_update_available",
+          "legendFormat": "update_available {{provider}}",
+          "instant": true
+        }
+      ]
+    }
+  ]
+}

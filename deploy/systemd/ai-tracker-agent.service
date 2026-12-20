@@ -1,0 +1,14 @@
+[Unit]
+Description=AI Tracker Local Collector Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/ai-tracker-agent
+EnvironmentFile=-%h/.config/ai-tracker-agent/env
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target

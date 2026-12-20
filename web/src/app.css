@@ -1,0 +1,142 @@
+@import 'tailwindcss';
+
+@theme inline {
+	--color-background: var(--background);
+	--color-foreground: var(--foreground);
+	--color-card: var(--card);
+	--color-card-foreground: var(--card-foreground);
+	--color-muted: var(--muted);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-border: var(--border);
+	--color-primary: var(--primary);
+	--color-primary-foreground: var(--primary-foreground);
+	--color-secondary: var(--secondary);
+	--color-secondary-foreground: var(--secondary-foreground);
+	--color-destructive: var(--destructive);
+	--color-destructive-foreground: var(--destructive-foreground);
+	--color-ring: var(--ring);
+	--font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+	--font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+}
+
+:root {
+	color-scheme: dark;
+	--background: #09090b;
+	--foreground: #fafafa;
+	--card: #121216;
+	--card-foreground: #fafafa;
+	--muted: #1e1e24;
+	--muted-foreground: #b4b4bd;
+	--border: #2c2c35;
+	--primary: #38bdf8;
+	--primary-foreground: #09090b;
+	--secondary: #22222a;
+	--secondary-foreground: #f4f4f5;
+	--destructive: #f87171;
+	--destructive-foreground: #09090b;
+	--ring: #38bdf8;
+}
+
+html,
+body {
+	font-family: var(--font-sans);
+	background-color: var(--background);
+	color: var(--foreground);
+	margin: 0;
+}
+
+.tabular-nums {
+	font-variant-numeric: tabular-nums;
+}
+
+.skip-link {
+	position: absolute;
+	left: -9999px;
+	top: 0;
+	z-index: 100;
+	padding: 0.75rem 1.25rem;
+	background: var(--primary);
+	color: var(--primary-foreground);
+	font-weight: 600;
+	border-radius: 0 0 0.5rem 0;
+}
+
+.skip-link:focus {
+	left: 0;
+	outline: 2px solid #fafafa;
+	outline-offset: -2px;
+}
+
+:where(a:any-link, button, input, select, summary):focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: 2px;
+}
+
+dialog::backdrop {
+	background-color: rgba(0, 0, 0, 0.75);
+}
+
+@keyframes live-pulse {
+	0% {
+		transform: scale(1);
+		opacity: 0.75;
+	}
+	70% {
+		transform: scale(2.1);
+		opacity: 0;
+	}
+	100% {
+		transform: scale(2.1);
+		opacity: 0;
+	}
+}
+
+@keyframes spin-slow {
+	from {
+		transform: rotate(0deg);
+	}
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+.live-dot {
+	position: relative;
+	display: inline-flex;
+	height: 0.5rem;
+	width: 0.5rem;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+}
+
+.live-dot-core {
+	position: relative;
+	display: inline-flex;
+	height: 0.5rem;
+	width: 0.5rem;
+	border-radius: 9999px;
+}
+
+.live-dot-ring {
+	position: absolute;
+	inset: 0;
+	border-radius: 9999px;
+	animation: live-pulse 2s cubic-bezier(0, 0, 0.2, 1) infinite;
+	will-change: transform, opacity;
+}
+
+.spin-sync {
+	animation: spin-slow 1s linear infinite;
+	will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.live-dot-ring,
+	.spin-sync {
+		animation: none;
+	}
+	.live-dot-ring {
+		opacity: 0;
+	}
+}

@@ -1,0 +1,229 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  secrets-scan:
+    name: Secrets & PII Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install gitleaks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="$(gh api repos/gitleaks/gitleaks/releases/latest --jq .tag_name)"
+          VER="${TAG#v}"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/${TAG}/gitleaks_${VER}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
+          rm -f /tmp/gitleaks /tmp/gitleaks.tar.gz
+          gitleaks version
+
+      - name: Run gitleaks across git history
+        run: gitleaks detect --source . --verbose --redact
+
+      - name: Ensure no private files are tracked
+        run: |
+          BAD="$(git ls-files | grep -E '(^|/)\.env($|\.)|(^|/)config\.yaml$|(^|/)agent\.yaml$|docker-compose\.override\.ya?ml$|\.db($|-wal|-shm)' | grep -vE '(^|/)\.env\.example$' || true)"
+          if [ -n "$BAD" ]; then
+            echo "ERROR: private or runtime files tracked in git:"
+            echo "$BAD"
+            exit 1
+          fi
+          if git grep -nIE '(Asia/Jerusalem|10\.100\.|100\.66\.|/home/idan|gho_|ghp_|github_pat_)' -- ':!.github/workflows/ci.yml'; then
+            echo "ERROR: potential PII or token string found in tracked files."
+            exit 1
+          fi
+
+  go-test:
+    name: Go Vet, Test & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit tests with race detector
+        run: go test -race -coverprofile=coverage.out ./...
+
+      - name: Write coverage summary
+        run: |
+          TOTAL="$(go tool cover -func=coverage.out | tail -n 1)"
+          echo "### Go Test Coverage" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`${TOTAL}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify static binary builds
+        run: |
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/ai-tracker-hub ./cmd/hub
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/ai-tracker-agent ./cmd/agent
+
+  web-test:
+    name: Web Check, Test & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run svelte-check
+        run: npm run check
+
+      - name: Run Vitest unit tests
+        run: npm test -- --run
+
+      - name: Build static SvelteKit bundle
+        run: npm run build
+
+      - name: Upload web build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-build
+          path: web/build
+          retention-days: 1
+
+  lighthouse:
+    name: Lighthouse Audit
+    runs-on: ubuntu-latest
+    needs: [go-test, web-test]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download web build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-build
+          path: web/build
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Build hub binary
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/ai-tracker-hub ./cmd/hub
+
+      - name: Run mobile & desktop Lighthouse audits
+        run: |
+          CHROME="$(command -v google-chrome || command -v chromium-browser || command -v chromium || true)"
+          if [ -z "$CHROME" ]; then
+            echo "ERROR: Chrome/Chromium binary not found on runner."
+            exit 1
+          fi
+          rm -f /tmp/ai-tracker-lh.db /tmp/ai-tracker-lh.db-wal /tmp/ai-tracker-lh.db-shm
+          ./bin/ai-tracker-hub --demo-seed --config config.example.yaml --db /tmp/ai-tracker-lh.db --web-dir web/build --listen 127.0.0.1:18080 >/tmp/hub-lh.log 2>&1 &
+          HUB_PID=$!
+          trap 'kill $HUB_PID 2>/dev/null || true; rm -f /tmp/ai-tracker-lh.db*' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/healthz >/dev/null 2>&1; then break; fi
+            sleep 0.2
+          done
+          CHROME_PATH="$CHROME" npx --yes lighthouse http://127.0.0.1:18080/ \
+            --output=json --output-path=lh-mobile.json \
+            --chrome-flags="--headless=new --no-sandbox --disable-dev-shm-usage" \
+            --only-categories=performance,accessibility,best-practices,seo \
+            --quiet
+          CHROME_PATH="$CHROME" npx --yes lighthouse http://127.0.0.1:18080/ \
+            --preset=desktop \
+            --output=json --output-path=lh-desktop.json \
+            --chrome-flags="--headless=new --no-sandbox --disable-dev-shm-usage" \
+            --only-categories=performance,accessibility,best-practices,seo \
+            --quiet
+          node -e '
+            const fs = require("fs");
+            let failed = false;
+            const rows = ["### Lighthouse Scores", "", "| Preset | Performance | Accessibility | Best Practices | SEO | CLS | LCP |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"];
+            for (const [label, file] of [["Mobile", "lh-mobile.json"], ["Desktop", "lh-desktop.json"]]) {
+              const r = JSON.parse(fs.readFileSync(file, "utf8"));
+              const perf = Math.round(r.categories.performance.score * 100);
+              const a11y = Math.round(r.categories.accessibility.score * 100);
+              const bp = Math.round(r.categories["best-practices"].score * 100);
+              const seo = Math.round(r.categories.seo.score * 100);
+              const cls = r.audits["cumulative-layout-shift"].numericValue;
+              const lcp = r.audits["largest-contentful-paint"].displayValue;
+              rows.push(`| ${label} | ${perf} | ${a11y} | ${bp} | ${seo} | ${cls.toFixed(3)} | ${lcp} |`);
+              if (perf < 95 || a11y < 95 || bp < 95 || seo < 95 || cls > 0.05) {
+                console.error(`${label} failed thresholds: perf=${perf} a11y=${a11y} bp=${bp} seo=${seo} cls=${cls}`);
+                failed = true;
+              }
+            }
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, rows.join("\n") + "\n");
+            if (failed) process.exit(1);
+          '
+
+      - name: Upload Lighthouse reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lighthouse-reports
+          path: |
+            lh-mobile.json
+            lh-desktop.json
+          retention-days: 7
+
+  docker-build:
+    name: Docker & Compose Validation
+    runs-on: ubuntu-latest
+    needs: [go-test, web-test]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose file
+        run: docker compose -f deploy/docker-compose.yml --env-file .env.example config -q
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build hub image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile.hub
+          push: false
+          load: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

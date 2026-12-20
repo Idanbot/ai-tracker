@@ -1,0 +1,174 @@
+package api
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Idanbot/ai-tracker/internal/alerts"
+	"github.com/Idanbot/ai-tracker/internal/config"
+	"github.com/Idanbot/ai-tracker/internal/metrics"
+	"github.com/Idanbot/ai-tracker/internal/store"
+)
+
+func TestAPIAuthDashboardCalibrateAndSettings(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "api.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.IngestToken = "top-secret"
+	if err := SeedDemoData(s, cfg, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	webDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<!doctype html><html lang='en'><body>ok</body></html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer(cfg, s, nil, alerts.NewEngine(s, func() *config.Config { return cfg }, nil), metrics.NewExporter(), webDir)
+	handler := srv.Handler()
+
+	// Unauthenticated ingest rejected
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ingest/events", bytes.NewBufferString(`{"events":[]}`))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for missing bearer token, got %d", rec.Code)
+	}
+
+	// Authenticated ingest succeeds
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/ingest/events", bytes.NewBufferString(`{"events":[{"provider":"codex","event_id":"api-1","input_tokens":1000,"output_tokens":200,"model":"gpt-6.3-astra","effort":"high"}]}`))
+	req2.Header.Set("Authorization", "Bearer top-secret")
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d body=%s", rec2.Code, rec2.Body.String())
+	}
+
+	// Dashboard returns seeded data + connected_clients + logs + log_counts + unpriced_observed_models
+	reqDash := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard?range=30d", nil)
+	recDash := httptest.NewRecorder()
+	handler.ServeHTTP(recDash, reqDash)
+	if recDash.Code != http.StatusOK {
+		t.Fatalf("expected 200 dashboard, got %d", recDash.Code)
+	}
+	var dash map[string]any
+	if err := json.Unmarshal(recDash.Body.Bytes(), &dash); err != nil {
+		t.Fatal(err)
+	}
+	if len(dash["buckets"].([]any)) == 0 || len(dash["models"].([]any)) == 0 {
+		t.Fatalf("expected populated dashboard, got %+v", dash)
+	}
+	if len(dash["connected_clients"].([]any)) == 0 {
+		t.Fatalf("expected connected_clients populated, got %+v", dash["connected_clients"])
+	}
+	if len(dash["logs"].([]any)) == 0 {
+		t.Fatalf("expected logs populated, got %+v", dash["logs"])
+	}
+	if len(dash["unpriced_observed_models"].([]any)) == 0 {
+		t.Fatalf("expected unpriced_observed_models populated, got %+v", dash["unpriced_observed_models"])
+	}
+	if len(dash["account_history"].([]any)) != 1 {
+		t.Fatalf("expected account_history populated, got %+v", dash["account_history"])
+	}
+
+	// range=all returns range_label="all" and includes historic data
+	reqAll := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard?range=all", nil)
+	recAll := httptest.NewRecorder()
+	handler.ServeHTTP(recAll, reqAll)
+	if recAll.Code != http.StatusOK {
+		t.Fatalf("expected 200 dashboard all, got %d", recAll.Code)
+	}
+	var dashAll map[string]any
+	if err := json.Unmarshal(recAll.Body.Bytes(), &dashAll); err != nil {
+		t.Fatal(err)
+	}
+	if dashAll["range_label"] != "all" {
+		t.Fatalf("expected range_label=all, got %v", dashAll["range_label"])
+	}
+
+	// Stale local_jsonl snapshot must NOT overwrite newer official_poll snapshot
+	beforeSnap, _ := s.LatestQuotaSnapshot("codex", "codex")
+	if beforeSnap == nil || beforeSnap.Source != "official_poll" {
+		t.Fatalf("expected official_poll before stale test, got %+v", beforeSnap)
+	}
+	staleTS := beforeSnap.TS.Add(-24 * time.Hour).Format(time.RFC3339)
+	staleBody := `{"events":[],"snapshots":[{"ts":"` + staleTS + `","provider":"codex","bucket_group":"codex","source":"local_jsonl","has_5h_window":true,"used_5h_pct":99}]}`
+	reqStale := httptest.NewRequest(http.MethodPost, "/api/v1/ingest/events", bytes.NewBufferString(staleBody))
+	reqStale.Header.Set("Authorization", "Bearer top-secret")
+	recStale := httptest.NewRecorder()
+	handler.ServeHTTP(recStale, reqStale)
+	if recStale.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for stale ingest batch, got %d", recStale.Code)
+	}
+	afterSnap, _ := s.LatestQuotaSnapshot("codex", "codex")
+	if afterSnap == nil || afterSnap.Source != "official_poll" || afterSnap.Used5hPct != beforeSnap.Used5hPct {
+		t.Fatalf("stale local_jsonl snapshot overwrote official_poll: before=%+v after=%+v", beforeSnap, afterSnap)
+	}
+
+	// Logs endpoint supports filtering by level and provider
+	reqLogs := httptest.NewRequest(http.MethodGet, "/api/v1/logs?level=error&provider=opencode", nil)
+	recLogs := httptest.NewRecorder()
+	handler.ServeHTTP(recLogs, reqLogs)
+	if recLogs.Code != http.StatusOK {
+		t.Fatalf("expected 200 logs, got %d", recLogs.Code)
+	}
+	var logResp struct {
+		Logs []store.ActivityLog `json:"logs"`
+	}
+	if err := json.Unmarshal(recLogs.Body.Bytes(), &logResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(logResp.Logs) != 1 || logResp.Logs[0].Level != "error" || logResp.Logs[0].Provider != "opencode" {
+		t.Fatalf("unexpected filtered logs: %+v", logResp.Logs)
+	}
+
+	// Manual calibration endpoint updates opencode
+	calReq := httptest.NewRequest(http.MethodPost, "/api/v1/calibrate", bytes.NewBufferString(`{"provider":"opencode","used_5h_pct":33,"used_weekly_pct":48}`))
+	calRec := httptest.NewRecorder()
+	handler.ServeHTTP(calRec, calReq)
+	if calRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 calibrate, got %d", calRec.Code)
+	}
+
+	// HTML cache header must NOT be no-store (preserves bfcache)
+	htmlReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	htmlRec := httptest.NewRecorder()
+	handler.ServeHTTP(htmlRec, htmlReq)
+	if strings.Contains(htmlRec.Header().Get("Cache-Control"), "no-store") {
+		t.Fatal("HTML response must not use Cache-Control: no-store")
+	}
+
+	// /metrics with Accept-Encoding: gzip must NOT be double-gzipped (Prometheus scrape compatibility)
+	mReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	mReq.Header.Set("Accept-Encoding", "gzip")
+	mRec := httptest.NewRecorder()
+	handler.ServeHTTP(mRec, mReq)
+	if mRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 /metrics, got %d", mRec.Code)
+	}
+	if strings.HasPrefix(mRec.Body.String(), "\x1f\x8b") && mRec.Header().Get("Content-Encoding") == "gzip" {
+		// Single gzip is valid; verify decompressing yields plain text (not a second gzip header).
+		gr, err := gzip.NewReader(bytes.NewReader(mRec.Body.Bytes()))
+		if err != nil {
+			t.Fatalf("invalid gzip on /metrics: %v", err)
+		}
+		raw, err := io.ReadAll(gr)
+		_ = gr.Close()
+		if err != nil || !strings.Contains(string(raw), "ai_tracker_") {
+			t.Fatalf("decompressed /metrics invalid or double-gzipped: err=%v prefix=%q", err, string(raw[:min(32, len(raw))]))
+		}
+	}
+}

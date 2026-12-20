@@ -1,0 +1,164 @@
+package store
+
+import "time"
+
+// UsageEvent represents a single normalized, privacy-safe usage turn/event (no prompt/code text).
+type UsageEvent struct {
+	Provider           string    `json:"provider"`
+	EventID            string    `json:"event_id"`
+	TS                 time.Time `json:"ts"`
+	ClientApp          string    `json:"client_app"`
+	HostID             string    `json:"host_id"`
+	SessionID          string    `json:"session_id"`
+	Project            string    `json:"project"`
+	Model              string    `json:"model"`
+	Effort             string    `json:"effort"`
+	InputTokens        int64     `json:"input_tokens"`
+	CachedInputTokens  int64     `json:"cached_input_tokens"`
+	OutputTokens       int64     `json:"output_tokens"`
+	ReasoningTokens    int64     `json:"reasoning_tokens"`
+	DurationMS         int64     `json:"duration_ms"`
+	ToolCalls          int64     `json:"tool_calls"`
+	Estimated5hPct     float64   `json:"estimated_5h_pct"`
+	EstimatedWeeklyPct float64   `json:"estimated_weekly_pct"`
+	APIEquivUSD        float64   `json:"api_equiv_usd"`
+}
+
+// QuotaSnapshot captures a point-in-time quota measurement from an official poll,
+// local JSONL, passive header, or manual user calibration.
+type QuotaSnapshot struct {
+	ID               int64      `json:"id"`
+	TS               time.Time  `json:"ts"`
+	Provider         string     `json:"provider"`
+	BucketGroup      string     `json:"bucket_group"`
+	PlanType         string     `json:"plan_type"`
+	Source           string     `json:"source"`
+	Has5hWindow      bool       `json:"has_5h_window"`
+	Used5hPct        float64    `json:"used_5h_pct"`
+	Reset5hAt        *time.Time `json:"reset_5h_at,omitempty"`
+	Window5hMins     int        `json:"window_5h_mins"`
+	HasWeeklyWindow  bool       `json:"has_weekly_window"`
+	UsedWeeklyPct    float64    `json:"used_weekly_pct"`
+	ResetWeeklyAt    *time.Time `json:"reset_weekly_at,omitempty"`
+	WindowWeeklyMins int        `json:"window_weekly_mins"`
+	HasMonthlyWindow    bool       `json:"has_monthly_window"`
+	UsedMonthlyPct      float64    `json:"used_monthly_pct"`
+	ResetMonthlyAt      *time.Time `json:"reset_monthly_at,omitempty"`
+	ResetCreditsCount   int        `json:"reset_credits_count"`
+	ResetCreditsSummary string     `json:"reset_credits_summary,omitempty"`
+	RawJSON             string     `json:"raw_json,omitempty"`
+}
+
+// ExternalUsageEvent tracks quota consumption detected on official polls
+// that was NOT accounted for by local agents (e.g., work PC, web chat, phone, cloud tasks).
+type ExternalUsageEvent struct {
+	ID          int64     `json:"id"`
+	TS          time.Time `json:"ts"`
+	Provider    string    `json:"provider"`
+	BucketGroup string    `json:"bucket_group"`
+	WindowType  string    `json:"window_type"` // "5h" | "weekly"
+	DeltaPct    float64   `json:"delta_pct"`
+	Note        string    `json:"note"`
+}
+
+// ModelWeight holds learned quota consumption per 1M weighted tokens.
+type ModelWeight struct {
+	Provider             string    `json:"provider"`
+	Model                string    `json:"model"`
+	Effort               string    `json:"effort"`
+	Pct5hPer1MWeighted   float64   `json:"pct_5h_per_1m_weighted"`
+	PctWeeklyPer1MWeight float64   `json:"pct_weekly_per_1m_weighted"`
+	SamplesSeen          int       `json:"samples_seen"`
+	Confidence           float64   `json:"confidence"`
+	UpdatedAt            time.Time `json:"updated_at"`
+}
+
+// ProviderWindowRatio holds learned weekly percentage burned per full 5h window.
+type ProviderWindowRatio struct {
+	Provider         string    `json:"provider"`
+	BucketGroup      string    `json:"bucket_group"`
+	WeeklyPctPer5h   float64   `json:"weekly_pct_per_full_5h"`
+	SamplesSeen      int       `json:"samples_seen"`
+	Confidence       float64   `json:"confidence"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// ProviderHealth tracks CLI auth health, circuit-breaker state, schema drift, and CLI updates.
+type ProviderHealth struct {
+	Provider            string     `json:"provider"`
+	AuthOK              bool       `json:"auth_ok"`
+	CircuitOpen         bool       `json:"circuit_open"`
+	LastPollAt          *time.Time `json:"last_poll_at,omitempty"`
+	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
+	LastError           string     `json:"last_error,omitempty"`
+	SchemaDriftDetected bool       `json:"schema_drift_detected"`
+	InstalledCLIVersion string     `json:"installed_cli_version,omitempty"`
+	LatestCLIVersion    string     `json:"latest_cli_version,omitempty"`
+	UpdateAvailable     bool       `json:"update_available"`
+	LastVersionCheckAt  *time.Time `json:"last_version_check_at,omitempty"`
+}
+
+// AlertRecord represents a persisted alert (sent, queued during quiet hours, or suppressed).
+type AlertRecord struct {
+	ID        int64      `json:"id"`
+	DedupeKey string     `json:"dedupe_key"`
+	TS        time.Time  `json:"ts"`
+	Provider  string     `json:"provider"`
+	Rule      string     `json:"rule"`
+	Severity  string     `json:"severity"` // info | warning | critical
+	Title     string     `json:"title"`
+	Body      string     `json:"body"`
+	Status    string     `json:"status"` // sent | queued_quiet | suppressed
+	SentAt    *time.Time `json:"sent_at,omitempty"`
+}
+
+// SessionCount aggregates distinct session counts by provider, client_app, and host.
+type SessionCount struct {
+	Provider  string `json:"provider"`
+	ClientApp string `json:"client_app"`
+	HostID    string `json:"host_id"`
+	Sessions  int64  `json:"sessions"`
+}
+
+// ActivityLog records structured runtime events, warnings, and errors for UI inspection.
+type ActivityLog struct {
+	ID       int64     `json:"id"`
+	TS       time.Time `json:"ts"`
+	Level    string    `json:"level"` // info | warn | error
+	Provider string    `json:"provider"`
+	Source   string    `json:"source"` // poller | hermes | ingest | alerts | calibrate | system
+	Summary  string    `json:"summary"`
+	Details  string    `json:"details"`
+}
+
+// ConnectedClient reports a client_app + host_id that has sent usage events recently.
+type ConnectedClient struct {
+	Provider   string    `json:"provider"`
+	ClientApp  string    `json:"client_app"`
+	HostID     string    `json:"host_id"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+	Events24h  int64     `json:"events_24h"`
+	Active     bool      `json:"active"`
+}
+
+// ProviderAccountSummary holds account-wide lifetime usage stats reported by official RPCs (e.g., Codex account/usage/read).
+// Stored separately from usage_events so local per-model/effort analytics are never double-counted.
+type ProviderAccountSummary struct {
+	Provider          string    `json:"provider"`
+	LifetimeTokens    int64     `json:"lifetime_tokens"`
+	PeakDailyTokens   int64     `json:"peak_daily_tokens"`
+	LongestTurnSec    int64     `json:"longest_turn_sec"`
+	CurrentStreakDays int       `json:"current_streak_days"`
+	LongestStreakDays int       `json:"longest_streak_days"`
+	EarliestDate      string    `json:"earliest_date"`
+	LatestDate        string    `json:"latest_date"`
+	ActiveDays        int       `json:"active_days"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+// ProviderDailyTotal holds an account-wide daily token bucket for a provider (YYYY-MM-DD).
+type ProviderDailyTotal struct {
+	Provider string `json:"provider"`
+	Date     string `json:"date"`
+	Tokens   int64  `json:"tokens"`
+}

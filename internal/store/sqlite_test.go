@@ -1,0 +1,169 @@
+package store
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestStoreIdempotentUsageAndSnapshots(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	ev := UsageEvent{
+		Provider:     "codex",
+		EventID:      "evt-1",
+		TS:           now,
+		ClientApp:    "codex-cli",
+		HostID:       "devbox",
+		SessionID:    "sess-1",
+		Project:      "demo",
+		Model:        "gpt-6.2-sol",
+		Effort:       "high",
+		InputTokens:  12000,
+		OutputTokens: 2500,
+		DurationMS:   45000,
+	}
+
+	inserted, err := s.InsertUsageEvent(ev)
+	if err != nil || !inserted {
+		t.Fatalf("first insert failed: inserted=%v err=%v", inserted, err)
+	}
+	inserted, err = s.InsertUsageEvent(ev)
+	if err != nil || inserted {
+		t.Fatalf("duplicate insert should be ignored: inserted=%v err=%v", inserted, err)
+	}
+
+	events, err := s.ListUsageEventsSince("codex", now.Add(-time.Hour))
+	if err != nil || len(events) != 1 {
+		t.Fatalf("expected 1 event, got %d err=%v", len(events), err)
+	}
+
+	reset5h := now.Add(3 * time.Hour)
+	if _, err := s.InsertQuotaSnapshot(QuotaSnapshot{
+		TS:           now,
+		Provider:     "codex",
+		BucketGroup:  "codex",
+		PlanType:     "plus",
+		Source:       "official_poll",
+		Has5hWindow:  true,
+		Used5hPct:    32.5,
+		Reset5hAt:    &reset5h,
+		Window5hMins: 300,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := s.LatestQuotaSnapshot("codex", "codex")
+	if err != nil || latest == nil || latest.Used5hPct != 32.5 {
+		t.Fatalf("unexpected latest snapshot: %+v err=%v", latest, err)
+	}
+
+	// Alert dedupe
+	ok, id, err := s.InsertAlert(AlertRecord{
+		DedupeKey: "codex:warn_5h:123",
+		TS:        now,
+		Provider:  "codex",
+		Rule:      "threshold_5h_warn",
+		Severity:  "warning",
+		Title:     "Warn",
+		Body:      "Body",
+		Status:    "queued_quiet",
+	})
+	if err != nil || !ok || id == 0 {
+		t.Fatalf("insert alert failed: ok=%v id=%d err=%v", ok, id, err)
+	}
+	ok2, _, err := s.InsertAlert(AlertRecord{DedupeKey: "codex:warn_5h:123", TS: now, Status: "sent"})
+	if err != nil || ok2 {
+		t.Fatalf("duplicate alert should be ignored: ok=%v err=%v", ok2, err)
+	}
+	queued, err := s.ListQueuedQuietAlerts()
+	if err != nil || len(queued) != 1 {
+		t.Fatalf("expected 1 queued alert, got %d err=%v", len(queued), err)
+	}
+
+	// Settings roundtrip
+	type sample struct{ Name string }
+	if err := s.SaveSettingJSON("k1", sample{Name: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	var got sample
+	found, err := s.LoadSettingJSON("k1", &got)
+	if err != nil || !found || got.Name != "ok" {
+		t.Fatalf("setting roundtrip failed: found=%v got=%+v err=%v", found, got, err)
+	}
+
+	// Activity logs: insert, filter, count, and prune to 500
+	if err := s.InsertActivityLog(ActivityLog{TS: now, Level: "info", Provider: "codex", Source: "poller", Summary: "poll ok", Details: "200 OK"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertActivityLog(ActivityLog{TS: now.Add(time.Second), Level: "warn", Provider: "antigravity", Source: "poller", Summary: "drift", Details: "schema check"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertActivityLog(ActivityLog{TS: now.Add(2 * time.Second), Level: "error", Provider: "codex", Source: "poller", Summary: "auth expired", Details: "401"}); err != nil {
+		t.Fatal(err)
+	}
+	errsOnly, err := s.ListActivityLogs(10, "error", "codex")
+	if err != nil || len(errsOnly) != 1 || errsOnly[0].Summary != "auth expired" {
+		t.Fatalf("expected 1 codex error log, got %+v err=%v", errsOnly, err)
+	}
+	total, errCnt, warnCnt, err := s.CountActivityLogsSince(now.Add(-time.Minute))
+	if err != nil || total != 3 || errCnt != 1 || warnCnt != 1 {
+		t.Fatalf("unexpected log counts: total=%d errs=%d warns=%d err=%v", total, errCnt, warnCnt, err)
+	}
+
+	// Pruning cap at 500 rows
+	for i := 0; i < 505; i++ {
+		if err := s.InsertActivityLog(ActivityLog{TS: now.Add(time.Duration(i+10) * time.Second), Level: "info", Provider: "system", Source: "test", Summary: "msg"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	allLogs, err := s.ListActivityLogs(500, "", "")
+	if err != nil || len(allLogs) != 500 {
+		t.Fatalf("expected activity_logs pruned to 500, got %d err=%v", len(allLogs), err)
+	}
+
+	// Connected clients
+	clients, err := s.ListConnectedClients(now.Add(-24*time.Hour), 2*time.Hour, now.Add(30*time.Minute))
+	if err != nil || len(clients) != 1 || !clients[0].Active || clients[0].ClientApp != "codex-cli" || clients[0].Events24h != 1 {
+		t.Fatalf("unexpected connected clients: %+v err=%v", clients, err)
+	}
+
+	// Account-wide summary, daily totals, and local token sum
+	if err := s.UpsertProviderAccountSummary(ProviderAccountSummary{
+		Provider:          "codex",
+		LifetimeTokens:    9_700_000_000,
+		PeakDailyTokens:   260_000_000,
+		LongestTurnSec:    30000,
+		CurrentStreakDays: 4,
+		LongestStreakDays: 43,
+		UpdatedAt:         now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertProviderDailyTotals("codex", []ProviderDailyTotal{
+		{Date: "2025-12-21", Tokens: 11_000_000},
+		{Date: "2026-12-19", Tokens: 20_000_000},
+		{Date: "2026-12-20", Tokens: 0},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	summaries, err := s.ListProviderAccountSummaries()
+	if err != nil || len(summaries) != 1 {
+		t.Fatalf("expected 1 summary, got %+v err=%v", summaries, err)
+	}
+	if summaries[0].EarliestDate != "2025-12-21" || summaries[0].LatestDate != "2026-12-19" || summaries[0].ActiveDays != 2 {
+		t.Fatalf("unexpected summary date bounds: %+v", summaries[0])
+	}
+	daily, err := s.ListProviderDailyTotals("codex", "2026-12-01")
+	if err != nil || len(daily) != 2 || daily[0].Tokens != 20_000_000 {
+		t.Fatalf("unexpected daily totals: %+v err=%v", daily, err)
+	}
+	localTok, err := s.SumLocalTokensSince("codex", now.Add(-time.Hour))
+	if err != nil || localTok != 14500 {
+		t.Fatalf("expected 14500 local tokens, got %d err=%v", localTok, err)
+	}
+}

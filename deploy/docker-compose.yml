@@ -1,0 +1,99 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: ai-tracker-caddy
+    restart: unless-stopped
+    ports:
+      - "${CADDY_HTTP_PORT:-80}:80"
+      # Uncomment if using Tailscale HTTPS certs via native host tailscaled.sock:
+      # - "${CADDY_HTTPS_PORT:-443}:443"
+    environment:
+      TAILSCALE_DOMAIN: ${TAILSCALE_DOMAIN:-ai-tracker.example.ts.net}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+      # Optional: mount native host tailscaled.sock for free automatic *.ts.net HTTPS certs:
+      # - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock:ro
+    depends_on:
+      - hub
+      - grafana
+
+  hub:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.hub
+      args:
+        INSTALL_CODEX: ${INSTALL_CODEX:-false}
+        INSTALL_AGY: ${INSTALL_AGY:-false}
+        INSTALL_OPENCODE: ${INSTALL_OPENCODE:-false}
+        INSTALL_CLAUDE: ${INSTALL_CLAUDE:-false}
+        PUID: ${PUID:-1000}
+        PGID: ${PGID:-1000}
+    container_name: ai-tracker-hub
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      TZ: ${TZ:-UTC}
+      HOME: /home/tracker
+      HUB_INGEST_TOKEN: ${HUB_INGEST_TOKEN:-}
+      OPENCODE_GO_API_KEY: ${OPENCODE_GO_API_KEY:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      ENABLED_PROVIDERS: ${ENABLED_PROVIDERS:-codex,antigravity,opencode}
+      HERMES_DATA_DIR: /mnt/hermes
+    volumes:
+      - hub_data:/data
+      - ${CONFIG_FILE:-../config.example.yaml}:/etc/ai-tracker/config.yaml:ro
+      # Mount only the provider auth/state directories you use (override paths in .env)
+      - ${CODEX_AUTH_DIR:-./data/empty-codex}:/home/tracker/.codex
+      - ${GEMINI_AUTH_DIR:-./data/empty-gemini}:/home/tracker/.gemini
+      - ${OPENCODE_DATA_DIR:-./data/empty-opencode}:/home/tracker/.local/share/opencode:ro
+      # Hermes dir mounted rw only so SQLite WAL read-only open can coordinate shm locks without copying 200MB+.
+      - ${HERMES_DATA_DIR:-./data/empty-hermes}:/mnt/hermes
+      - ${CLAUDE_AUTH_DIR:-./data/empty-claude}:/home/tracker/.claude:ro
+    expose:
+      - "8080"
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: ai-tracker-prometheus
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=365d"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    expose:
+      - "9090"
+    depends_on:
+      - hub
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: ai-tracker-grafana
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-UTC}
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change-me}
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost/grafana/}
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    expose:
+      - "3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  caddy_data:
+  caddy_config:
+  hub_data:
+  prometheus_data:
+  grafana_data:

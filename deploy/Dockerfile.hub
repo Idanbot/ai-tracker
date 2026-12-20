@@ -1,0 +1,55 @@
+# Stage 1: Build SvelteKit static UI
+FROM node:24-alpine AS web-builder
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json* ./
+RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
+COPY web/ ./
+RUN npm run build
+
+# Stage 2: Build pure-Go static hub binary (zero CGO required)
+FROM golang:1.25-bookworm AS go-builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/ai-tracker-hub ./cmd/hub
+
+# Stage 3: Debian trixie-slim (glibc 2.41 matches modern rolling hosts for bind-mounted CLI binaries)
+FROM debian:trixie-slim
+ARG INSTALL_CODEX=false
+ARG INSTALL_AGY=false
+ARG INSTALL_OPENCODE=false
+ARG INSTALL_CLAUDE=false
+ARG PUID=1000
+ARG PGID=1000
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates tzdata curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Node.js only when an npm-distributed CLI is requested.
+RUN if [ "$INSTALL_CODEX" = "true" ] || [ "$INSTALL_OPENCODE" = "true" ] || [ "$INSTALL_CLAUDE" = "true" ]; then \
+      curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && \
+      apt-get install -y --no-install-recommends nodejs && \
+      rm -rf /var/lib/apt/lists/*; \
+    fi
+
+RUN if [ "$INSTALL_CODEX" = "true" ]; then npm install -g @openai/codex; fi && \
+    if [ "$INSTALL_OPENCODE" = "true" ]; then npm install -g opencode-ai; fi && \
+    if [ "$INSTALL_CLAUDE" = "true" ]; then npm install -g @anthropic-ai/claude-code; fi
+
+RUN groupadd -g "${PGID}" tracker || true && \
+    useradd -m -u "${PUID}" -g "${PGID}" -s /bin/sh tracker || true && \
+    mkdir -p /data /srv/web /etc/ai-tracker /home/tracker/.codex /home/tracker/.gemini /home/tracker/.local/share/opencode /home/tracker/.claude /mnt/hermes && \
+    chown -R "${PUID}:${PGID}" /data /srv/web /home/tracker
+
+COPY --from=go-builder /out/ai-tracker-hub /usr/local/bin/ai-tracker-hub
+COPY --from=web-builder /src/web/build /srv/web
+
+USER ${PUID}:${PGID}
+ENV HOME=/home/tracker
+EXPOSE 8080
+
+ENTRYPOINT ["/usr/local/bin/ai-tracker-hub"]
+CMD ["--config", "/etc/ai-tracker/config.yaml", "--db", "/data/ai-tracker.db", "--web-dir", "/srv/web", "--listen", ":8080"]

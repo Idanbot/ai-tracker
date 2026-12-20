@@ -1,0 +1,25 @@
+# Default plain-HTTP reverse proxy for LAN / Tailscale subnet access.
+:80 {
+	encode gzip zstd
+
+	handle /grafana* {
+		reverse_proxy grafana:3000
+	}
+
+	handle /metrics {
+		reverse_proxy hub:8080
+	}
+
+	handle {
+		reverse_proxy hub:8080
+	}
+}
+
+# Optional: Tailscale automatic HTTPS (free Let's Encrypt cert via mounted tailscaled.sock).
+# Enable port 443 and tailscaled.sock in docker-compose.yml, then replace the block above with:
+# https://{$TAILSCALE_DOMAIN} {
+# 	encode gzip zstd
+# 	handle /grafana* { reverse_proxy grafana:3000 }
+# 	handle /metrics { reverse_proxy hub:8080 }
+# 	handle { reverse_proxy hub:8080 }
+# }
