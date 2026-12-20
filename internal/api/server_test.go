@@ -171,4 +171,54 @@ func TestAPIAuthDashboardCalibrateAndSettings(t *testing.T) {
 			t.Fatalf("decompressed /metrics invalid or double-gzipped: err=%v prefix=%q", err, string(raw[:min(32, len(raw))]))
 		}
 	}
+
+	// Dashboard exposes billing_summary + billing_plans
+	if dash["billing_summary"] == nil || len(dash["billing_plans"].([]any)) == 0 {
+		t.Fatalf("expected billing_summary and billing_plans in dashboard response")
+	}
+
+	// Billing plans CRUD lifecycle
+	createBody := `{"provider":"claude","plan_name":"Pro","monthly_price_usd":20,"start_month":"2026-11","is_present":true,"note":"trial"}`
+	reqCreate := httptest.NewRequest(http.MethodPost, "/api/v1/billing/plans", bytes.NewBufferString(createBody))
+	recCreate := httptest.NewRecorder()
+	handler.ServeHTTP(recCreate, reqCreate)
+	if recCreate.Code != http.StatusCreated {
+		t.Fatalf("expected 201 create billing plan, got %d body=%s", recCreate.Code, recCreate.Body.String())
+	}
+	var createdResp struct {
+		Plan store.SubscriptionPlan `json:"plan"`
+	}
+	if err := json.Unmarshal(recCreate.Body.Bytes(), &createdResp); err != nil || createdResp.Plan.ID == 0 {
+		t.Fatalf("unexpected create billing response: %s", recCreate.Body.String())
+	}
+
+	reqList := httptest.NewRequest(http.MethodGet, "/api/v1/billing/plans", nil)
+	recList := httptest.NewRecorder()
+	handler.ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("expected 200 list billing plans, got %d", recList.Code)
+	}
+
+	reqDel := httptest.NewRequest(http.MethodDelete, "/api/v1/billing/plans/"+itoaSimple(int(createdResp.Plan.ID)), nil)
+	recDel := httptest.NewRecorder()
+	handler.ServeHTTP(recDel, reqDel)
+	if recDel.Code != http.StatusOK {
+		t.Fatalf("expected 200 delete billing plan, got %d body=%s", recDel.Code, recDel.Body.String())
+	}
+
+	// Timeseries endpoint falls back to SQLite cleanly when Prometheus URL is unreachable
+	cfg.PrometheusURL = "http://127.0.0.1:1"
+	reqTS := httptest.NewRequest(http.MethodGet, "/api/v1/timeseries?range=30d", nil)
+	recTS := httptest.NewRecorder()
+	handler.ServeHTTP(recTS, reqTS)
+	if recTS.Code != http.StatusOK {
+		t.Fatalf("expected 200 timeseries, got %d body=%s", recTS.Code, recTS.Body.String())
+	}
+	var tsResp map[string]any
+	if err := json.Unmarshal(recTS.Body.Bytes(), &tsResp); err != nil {
+		t.Fatal(err)
+	}
+	if tsResp["source"] != "sqlite" || len(tsResp["daily_tokens"].([]any)) == 0 || len(tsResp["activity_heatmap"].([]any)) == 0 {
+		t.Fatalf("unexpected timeseries response: %+v", tsResp)
+	}
 }

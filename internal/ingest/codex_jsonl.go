@@ -45,8 +45,8 @@ type codexEventPayload struct {
 		} `json:"total_token_usage"`
 	} `json:"info"`
 	RateLimits *struct {
-		LimitID   string `json:"limit_id"`
-		PlanType  string `json:"plan_type"`
+		LimitID   string            `json:"limit_id"`
+		PlanType  string            `json:"plan_type"`
 		Primary   *codexLimitWindow `json:"primary"`
 		Secondary *codexLimitWindow `json:"secondary"`
 	} `json:"rate_limits"`

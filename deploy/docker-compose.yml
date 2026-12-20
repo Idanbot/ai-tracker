@@ -42,6 +42,7 @@ services:
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       ENABLED_PROVIDERS: ${ENABLED_PROVIDERS:-codex,antigravity,opencode}
       HERMES_DATA_DIR: /mnt/hermes
+      PROMETHEUS_URL: ${PROMETHEUS_URL:-http://prometheus:9090}
     volumes:
       - hub_data:/data
       - ${CONFIG_FILE:-../config.example.yaml}:/etc/ai-tracker/config.yaml:ro

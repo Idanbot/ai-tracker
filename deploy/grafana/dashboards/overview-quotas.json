@@ -11,7 +11,7 @@
       "id": 1,
       "title": "5-Hour Quota Used (Forward Estimated %)",
       "type": "gauge",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
@@ -39,7 +39,7 @@
       "id": 2,
       "title": "Weekly Quota Used (Forward Estimated %)",
       "type": "gauge",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
@@ -64,10 +64,59 @@
       }
     },
     {
+      "id": 7,
+      "title": "Cache Hit Ratio (30d)",
+      "type": "gauge",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "ai_tracker_cache_hit_ratio",
+          "legendFormat": "{{provider}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "orange", "value": null },
+              { "color": "yellow", "value": 0.4 },
+              { "color": "green", "value": 0.7 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 8,
+      "title": "Quota % Burn-Down Timeline (5h & Weekly)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "ai_tracker_quota_estimated_percent{window=~\"5h|weekly\"}",
+          "legendFormat": "{{provider}}/{{bucket_group}} ({{window}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "custom": { "fillOpacity": 15, "lineWidth": 2, "spanNulls": true }
+        }
+      }
+    },
+    {
       "id": 3,
-      "title": "Seconds Until Reset",
+      "title": "Time Until Next Reset",
       "type": "stat",
-      "gridPos": { "h": 6, "w": 12, "x": 0, "y": 8 },
+      "gridPos": { "h": 6, "w": 12, "x": 0, "y": 16 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
@@ -75,13 +124,13 @@
           "legendFormat": "{{provider}} {{bucket_group}} ({{window}})"
         }
       ],
-      "fieldConfig": { "defaults": { "unit": "s" } }
+      "fieldConfig": { "defaults": { "unit": "dtdurations" } }
     },
     {
       "id": 4,
       "title": "Full 5h Resets Needed (<5% Goal) vs Fitting Blocks",
       "type": "bargauge",
-      "gridPos": { "h": 6, "w": 12, "x": 12, "y": 8 },
+      "gridPos": { "h": 6, "w": 12, "x": 12, "y": 16 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
@@ -92,13 +141,14 @@
           "expr": "ai_tracker_planner_5h_blocks_fitting",
           "legendFormat": "Fitting: {{provider}}/{{bucket_group}}"
         }
-      ]
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 } }
     },
     {
       "id": 5,
       "title": "External / Untracked Quota Drift (%)",
       "type": "timeseries",
-      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 14 },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 22 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
@@ -110,22 +160,17 @@
     },
     {
       "id": 6,
-      "title": "Provider Health & CLI Update Flags",
-      "type": "table",
-      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 14 },
+      "title": "Learned Weekly % Burned per Full 5h Block",
+      "type": "bargauge",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 22 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "ai_tracker_provider_auth_ok",
-          "legendFormat": "auth_ok {{provider}}",
-          "instant": true
-        },
-        {
-          "expr": "ai_tracker_provider_update_available",
-          "legendFormat": "update_available {{provider}}",
-          "instant": true
+          "expr": "ai_tracker_learned_weekly_pct_per_5h",
+          "legendFormat": "{{provider}}/{{bucket_group}}"
         }
-      ]
+      ],
+      "fieldConfig": { "defaults": { "unit": "percent" } }
     }
   ]
 }

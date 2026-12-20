@@ -1,3 +1,16 @@
+export type TabID = 'overview' | 'models' | 'alerts' | 'settings';
+export type RangeID = '7d' | '14d' | '30d' | '90d' | 'all';
+export type ThemePreference = 'system' | 'light' | 'dark';
+export type SortDir = 'asc' | 'desc';
+export type ModelSortKey =
+	| 'api_equiv_usd'
+	| 'total_tokens'
+	| 'tokens_per_hour'
+	| 'pct_5h_per_hour'
+	| 'real_usd_per_hour'
+	| 'active_hours'
+	| 'model';
+
 export interface WeeklyPlan {
 	has_5h_planner: boolean;
 	remaining_weekly_pct: number;
@@ -159,6 +172,70 @@ export interface AccountHistoryView {
 	period_untracked_tokens: number;
 }
 
+export interface SubscriptionPlan {
+	id: number;
+	provider: string;
+	plan_name: string;
+	monthly_price_usd: number;
+	start_month: string;
+	end_month: string;
+	is_present: boolean;
+	note: string;
+	updated_at?: string;
+}
+
+export interface ProviderBillingSummary {
+	provider: string;
+	display_name: string;
+	total_spent_usd: number;
+	total_months_paid: number;
+	current_monthly_usd: number;
+	projected_annual_usd: number;
+	has_manual_history: boolean;
+	active_plans_count: number;
+}
+
+export interface BillingSummary {
+	total_spent_usd: number;
+	current_monthly_usd: number;
+	projected_annual_usd: number;
+	total_months_paid: number;
+	by_provider: ProviderBillingSummary[];
+}
+
+export interface DailyTokenPoint {
+	date: string;
+	provider: string;
+	input: number;
+	cached: number;
+	output: number;
+	reasoning: number;
+	total: number;
+	api_usd: number;
+}
+
+export interface QuotaSeriesPoint {
+	ts: string;
+	provider: string;
+	bucket_group: string;
+	window: string;
+	pct: number;
+	official_pct: number;
+}
+
+export interface HeatmapDay {
+	date: string;
+	tokens: number;
+}
+
+export interface TimeseriesPayload {
+	range_label: string;
+	source: 'prometheus' | 'sqlite';
+	daily_tokens: DailyTokenPoint[];
+	quota_series: QuotaSeriesPoint[];
+	activity_heatmap: HeatmapDay[];
+}
+
 export interface DashboardPayload {
 	generated_at: string;
 	timezone: string;
@@ -175,6 +252,8 @@ export interface DashboardPayload {
 	log_counts: LogCounts;
 	unpriced_observed_models: UnpricedModel[];
 	account_history?: AccountHistoryView[];
+	billing_plans?: SubscriptionPlan[];
+	billing_summary?: BillingSummary;
 }
 
 export interface ProviderConf {

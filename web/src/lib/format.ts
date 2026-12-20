@@ -1,3 +1,51 @@
+const COMPACT_UNITS = ['', 'K', 'M', 'B', 'T', 'P', 'E'] as const;
+
+export function formatCompact(n: number): string {
+	if (!Number.isFinite(n) || n === 0) return '0';
+	const neg = n < 0;
+	let val = Math.abs(n);
+	if (val < 1000) {
+		const s = Math.round(val).toString();
+		return neg && s !== '0' ? `-${s}` : s;
+	}
+	let unitIdx = 0;
+	while (val >= 1000 && unitIdx < COMPACT_UNITS.length - 1) {
+		val /= 1000;
+		unitIdx++;
+	}
+	let decimals = unitIdx === 1 || val >= 100 ? 1 : 2;
+	const factor = Math.pow(10, decimals);
+	const rounded = Math.round(val * factor) / factor;
+	if (rounded >= 1000 && unitIdx < COMPACT_UNITS.length - 1) {
+		val = rounded / 1000;
+		unitIdx++;
+		decimals = 2;
+	}
+	const out = `${val.toFixed(decimals)}${COMPACT_UNITS[unitIdx]}`;
+	return neg ? `-${out}` : out;
+}
+
+export function formatTokens(n: number): string {
+	if (!Number.isFinite(n) || n <= 0) return '0';
+	return formatCompact(n);
+}
+
+export function formatUSD(n: number, decimals = 2): string {
+	if (!Number.isFinite(n)) return '$0.00';
+	if (Math.abs(n) >= 10_000) {
+		return n < 0 ? `-$${formatCompact(-n)}` : `$${formatCompact(n)}`;
+	}
+	return n < 0 ? `-$${(-n).toFixed(decimals)}` : `$${n.toFixed(decimals)}`;
+}
+
+export function formatCompactUSD(n: number): string {
+	if (!Number.isFinite(n)) return '$0.00';
+	if (Math.abs(n) >= 1000) {
+		return n < 0 ? `-$${formatCompact(-n)}` : `$${formatCompact(n)}`;
+	}
+	return formatUSD(n);
+}
+
 export function formatCountdown(isoTarget: string | undefined, nowMs: number): string {
 	if (!isoTarget) return 'Not started';
 	const target = Date.parse(isoTarget);
@@ -13,18 +61,6 @@ export function formatCountdown(isoTarget: string | undefined, nowMs: number): s
 	return `${mins}m ${String(secs).padStart(2, '0')}s`;
 }
 
-export function formatTokens(n: number): string {
-	if (!Number.isFinite(n) || n <= 0) return '0';
-	if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-	if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-	return Math.round(n).toString();
-}
-
-export function formatUSD(n: number, decimals = 2): string {
-	if (!Number.isFinite(n)) return '$0.00';
-	return `$${n.toFixed(decimals)}`;
-}
-
 export function formatPct(n: number, decimals = 1): string {
 	if (!Number.isFinite(n)) return '0.0%';
 	return `${Math.max(0, Math.min(100, n)).toFixed(decimals)}%`;
@@ -36,11 +72,13 @@ export function formatHours(h: number): string {
 	return `${h.toFixed(1)}h`;
 }
 
-export function simulateHoursLeft(
-	remainingPct: number,
-	pctPerHour: number
-): number {
-	if (!Number.isFinite(remainingPct) || !Number.isFinite(pctPerHour) || remainingPct <= 0 || pctPerHour <= 0) {
+export function simulateHoursLeft(remainingPct: number, pctPerHour: number): number {
+	if (
+		!Number.isFinite(remainingPct) ||
+		!Number.isFinite(pctPerHour) ||
+		remainingPct <= 0 ||
+		pctPerHour <= 0
+	) {
 		return 0;
 	}
 	return remainingPct / pctPerHour;
@@ -64,4 +102,19 @@ export function formatTimeAgo(iso: string | undefined, nowMs: number): string {
 	if (hours < 24) return `${hours}h ago`;
 	const days = Math.floor(hours / 24);
 	return `${days}d ago`;
+}
+
+export function sourceLabel(src: string): string {
+	switch (src) {
+		case 'official_poll':
+			return 'Official CLI';
+		case 'manual_calibration':
+			return 'Calibrated';
+		case 'passive_header':
+			return 'Passive header';
+		case 'local_jsonl':
+			return 'Local JSONL';
+		default:
+			return 'Estimated';
+	}
 }

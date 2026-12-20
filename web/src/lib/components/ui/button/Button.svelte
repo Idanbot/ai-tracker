@@ -17,10 +17,10 @@
 	}: Props = $props();
 
 	const variants: Record<NonNullable<Props['variant']>, string> = {
-		default: 'bg-primary text-primary-foreground hover:bg-[#7dd3fc]',
-		secondary: 'bg-secondary text-secondary-foreground border border-border hover:bg-[#2c2c36]',
+		default: 'bg-primary text-primary-foreground hover:opacity-90',
+		secondary: 'bg-secondary text-secondary-foreground border border-border hover:bg-muted',
 		outline: 'bg-transparent text-foreground border border-border hover:bg-muted',
-		destructive: 'bg-[#3b0d0c] text-[#fca5a5] border border-[#7f1d1d] hover:bg-[#4c1211]',
+		destructive: 'semantic-danger border hover:opacity-90',
 		ghost: 'bg-transparent text-muted-foreground hover:text-foreground hover:bg-muted'
 	};
 

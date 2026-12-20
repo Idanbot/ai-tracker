@@ -1,0 +1,271 @@
+<script lang="ts">
+	import { Plus, Trash2 } from '@lucide/svelte';
+	import Button from '$lib/components/ui/button/Button.svelte';
+	import Card from '$lib/components/ui/card/Card.svelte';
+	import Input from '$lib/components/ui/input/Input.svelte';
+	import Label from '$lib/components/ui/label/Label.svelte';
+	import Switch from '$lib/components/ui/switch/Switch.svelte';
+	import type { RuntimeSettings, UnpricedModel } from '$lib/types';
+
+	interface Props {
+		settings: RuntimeSettings | null;
+		unpricedModels: UnpricedModel[];
+		saving: boolean;
+		onSave: (e: SubmitEvent) => void;
+		onAddPricingRow: (provider?: string, model?: string) => void;
+		onRemovePricingRow: (idx: number) => void;
+		newPriceProvider: string;
+		newPriceModel: string;
+		newPriceIn: string;
+		newPriceCached: string;
+		newPriceOut: string;
+	}
+
+	let {
+		settings = $bindable(null),
+		unpricedModels,
+		saving,
+		onSave,
+		onAddPricingRow,
+		onRemovePricingRow,
+		newPriceProvider = $bindable('opencode'),
+		newPriceModel = $bindable(''),
+		newPriceIn = $bindable('0.5'),
+		newPriceCached = $bindable('0.1'),
+		newPriceOut = $bindable('2.0')
+	}: Props = $props();
+</script>
+
+<section aria-labelledby="settings-heading" class="space-y-4">
+	<h2 id="settings-heading" class="text-lg font-semibold text-foreground">Hub Settings</h2>
+	{#if settings}
+		<form class="space-y-6" onsubmit={onSave}>
+			<Card class="space-y-4 p-5">
+				<h3 class="text-sm font-semibold text-foreground">Schedule, Timezone &amp; Polling Jitter</h3>
+				<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+					<div>
+						<Label for="set-tz">Timezone (IANA)</Label>
+						<Input id="set-tz" bind:value={settings.timezone} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-active-start">Active start hour</Label>
+						<Input id="set-active-start" type="number" min="0" max="23" bind:value={settings.active_hours.start_hour} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-active-end">Active end hour (24 = midnight)</Label>
+						<Input id="set-active-end" type="number" min="1" max="24" bind:value={settings.active_hours.end_hour} class="mt-1" />
+					</div>
+					<div class="flex items-end gap-3 pb-1">
+						<Switch id="set-waking" bind:checked={settings.polling.waking_hours_only} label="Poll during waking hours only" />
+						<Label for="set-waking">Waking-hours-only polling</Label>
+					</div>
+					<div>
+						<Label for="set-jitter-min">Jitter min (minutes)</Label>
+						<Input id="set-jitter-min" type="number" min="0" max="30" bind:value={settings.polling.jitter_min_minutes} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-jitter-max">Jitter max (minutes)</Label>
+						<Input id="set-jitter-max" type="number" min="0" max="59" bind:value={settings.polling.jitter_max_minutes} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-tg-chat">Telegram Chat ID</Label>
+						<Input id="set-tg-chat" bind:value={settings.telegram.chat_id} class="mt-1" />
+					</div>
+					<div class="flex items-end gap-3 pb-1">
+						<Switch id="set-tg-enabled" bind:checked={settings.telegram.enabled} label="Enable Telegram outbound alerts" />
+						<Label for="set-tg-enabled">Telegram enabled</Label>
+					</div>
+				</div>
+			</Card>
+
+			<Card class="space-y-4 p-5">
+				<h3 class="text-sm font-semibold text-foreground">Alert Thresholds &amp; Planner Goals</h3>
+				<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+					<div>
+						<Label for="set-warn5">5h Warning (%)</Label>
+						<Input id="set-warn5" type="number" min="1" max="100" bind:value={settings.alerts.warn_5h_pct} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-crit5">5h Critical (%)</Label>
+						<Input id="set-crit5" type="number" min="1" max="100" bind:value={settings.alerts.crit_5h_pct} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-warnw">Weekly Warning (%)</Label>
+						<Input id="set-warnw" type="number" min="1" max="100" bind:value={settings.alerts.warn_weekly_pct} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-lead">Weekly underuse lead (hours)</Label>
+						<Input id="set-lead" type="number" min="1" max="168" bind:value={settings.alerts.weekly_underuse_lead_hours} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-target">Target weekly remaining (%)</Label>
+						<Input id="set-target" type="number" min="0" max="50" bind:value={settings.alerts.weekly_target_remaining_pct} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-minrem">Min remaining for alert (%)</Label>
+						<Input id="set-minrem" type="number" min="0" max="100" bind:value={settings.alerts.weekly_underuse_min_remaining_pct} class="mt-1" />
+					</div>
+				</div>
+				<div class="grid gap-3 pt-2 sm:grid-cols-2 lg:grid-cols-4">
+					<div class="flex items-center gap-2.5">
+						<Switch id="tog-wm" bind:checked={settings.alerts.enable_weekly_monthly_reset_alerts} label="Weekly and monthly reset alerts" />
+						<Label for="tog-wm">Weekly/monthly resets</Label>
+					</div>
+					<div class="flex items-center gap-2.5">
+						<Switch id="tog-5h" bind:checked={settings.alerts.enable_5h_reset_alerts} label="5-hour reset alerts" />
+						<Label for="tog-5h">5-hour resets</Label>
+					</div>
+					<div class="flex items-center gap-2.5">
+						<Switch id="tog-clock" bind:checked={settings.alerts.enable_start_clock_nudge} label="Start-the-clock nudge" />
+						<Label for="tog-clock">Start-the-clock nudge</Label>
+					</div>
+					<div class="flex items-center gap-2.5">
+						<Switch id="tog-upd" bind:checked={settings.alerts.enable_cli_update_alerts} label="Daily CLI update alerts" />
+						<Label for="tog-upd">Daily CLI update alerts</Label>
+					</div>
+				</div>
+			</Card>
+
+			<Card class="space-y-4 p-5">
+				<h3 class="text-sm font-semibold text-foreground">Providers &amp; Monthly Plans</h3>
+				<div class="grid gap-4 md:grid-cols-2">
+					{#each Object.keys(settings.providers) as key (key)}
+						<div class="space-y-3 rounded-lg border border-border bg-surface p-4">
+							<div class="flex items-center justify-between">
+								<span class="font-medium capitalize text-foreground">{settings.providers[key].display_name || key}</span>
+								<Switch id={`prov-en-${key}`} bind:checked={settings.providers[key].enabled} label={`Enable ${key} provider`} />
+							</div>
+							<div class="grid gap-3 sm:grid-cols-3">
+								<div>
+									<Label for={`prov-price-${key}`}>Monthly ($)</Label>
+									<Input id={`prov-price-${key}`} type="number" step="0.5" bind:value={settings.providers[key].monthly_price_usd} class="mt-1" />
+								</div>
+								<div>
+									<Label for={`prov-day-${key}`}>Billing day</Label>
+									<Input id={`prov-day-${key}`} type="number" min="1" max="28" bind:value={settings.providers[key].billing_reset_day} class="mt-1" />
+								</div>
+								<div>
+									<Label for={`prov-5h-${key}`}>5h cap</Label>
+									<select
+										id={`prov-5h-${key}`}
+										bind:value={settings.providers[key].has_5h_limit_override}
+										class="mt-1 min-h-9 w-full rounded-md border border-border bg-card px-2 text-xs text-foreground"
+									>
+										<option value="auto">Auto</option>
+										<option value="true">Has 5h cap</option>
+										<option value="false">No 5h cap</option>
+									</select>
+								</div>
+							</div>
+						</div>
+					{/each}
+				</div>
+			</Card>
+
+			<Card class="space-y-4 p-5">
+				<div>
+					<h3 class="text-sm font-semibold text-foreground">Model API List Pricing ($ per 1M tokens)</h3>
+					<p class="mt-1 text-xs text-muted-foreground">
+						Unlisted observed models automatically fall back to their provider's <code>default</code> row.
+					</p>
+				</div>
+				{#if unpricedModels.length > 0}
+					<div class="semantic-warning flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-xs">
+						<span>Observed models using default pricing:</span>
+						{#each unpricedModels as um (`${um.provider}:${um.model}`)}
+							<button
+								type="button"
+								onclick={() => onAddPricingRow(um.provider, um.model)}
+								class="inline-flex cursor-pointer items-center gap-1 rounded-full border border-current/40 bg-card/50 px-2.5 py-0.5 font-medium hover:opacity-85"
+							>
+								<Plus class="h-3 w-3" aria-hidden="true" />
+								Add {um.provider}/{um.model}
+							</button>
+						{/each}
+					</div>
+				{/if}
+				<div class="overflow-x-auto">
+					<table class="w-full text-left text-xs">
+						<caption class="sr-only">Editable reference API list pricing per 1M tokens for each provider and model.</caption>
+						<thead class="border-b border-border bg-surface text-muted-foreground">
+							<tr>
+								<th scope="col" class="px-3 py-2 font-medium">Provider</th>
+								<th scope="col" class="px-3 py-2 font-medium">Model</th>
+								<th scope="col" class="px-3 py-2 font-medium">Input ($/1M)</th>
+								<th scope="col" class="px-3 py-2 font-medium">Cached In ($/1M)</th>
+								<th scope="col" class="px-3 py-2 font-medium">Output ($/1M)</th>
+								<th scope="col" class="px-3 py-2 font-medium">Reasoning ($/1M)</th>
+								<th scope="col" class="px-3 py-2 text-right font-medium">Action</th>
+							</tr>
+						</thead>
+						<tbody class="divide-y divide-border">
+							{#each settings.model_pricing as row, i (`${row.provider}:${row.model}:${i}`)}
+								<tr>
+									<td class="px-3 py-2 capitalize text-muted-foreground">{row.provider}</td>
+									<td class="px-3 py-2 font-medium text-foreground">{row.model}</td>
+									<td class="px-3 py-2"><Input type="number" step="0.001" min="0" aria-label={`${row.provider} ${row.model} input price per 1M`} bind:value={row.input_per_1m} class="min-w-20" /></td>
+									<td class="px-3 py-2"><Input type="number" step="0.001" min="0" aria-label={`${row.provider} ${row.model} cached input price per 1M`} bind:value={row.cached_input_per_1m} class="min-w-20" /></td>
+									<td class="px-3 py-2"><Input type="number" step="0.001" min="0" aria-label={`${row.provider} ${row.model} output price per 1M`} bind:value={row.output_per_1m} class="min-w-20" /></td>
+									<td class="px-3 py-2"><Input type="number" step="0.001" min="0" aria-label={`${row.provider} ${row.model} reasoning price per 1M`} bind:value={row.reasoning_per_1m} class="min-w-20" /></td>
+									<td class="px-3 py-2 text-right">
+										{#if row.model !== 'default'}
+											<Button variant="ghost" size="icon" aria-label={`Remove ${row.provider} ${row.model} pricing row`} onclick={() => onRemovePricingRow(i)}>
+												<Trash2 class="h-3.5 w-3.5 text-danger-fg" aria-hidden="true" />
+											</Button>
+										{:else}
+											<span class="text-[11px] text-muted-foreground">fallback</span>
+										{/if}
+									</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+				<div class="grid gap-3 rounded-lg border border-border bg-surface p-3 sm:grid-cols-6 sm:items-end">
+					<div>
+						<Label for="new-price-prov">Provider</Label>
+						<select id="new-price-prov" bind:value={newPriceProvider} class="mt-1 min-h-9 w-full rounded-md border border-border bg-card px-2 text-xs text-foreground">
+							<option value="codex">codex</option>
+							<option value="antigravity">antigravity</option>
+							<option value="opencode">opencode</option>
+							<option value="claude">claude</option>
+						</select>
+					</div>
+					<div>
+						<Label for="new-price-model">Model ID</Label>
+						<Input id="new-price-model" placeholder="e.g. model-name" bind:value={newPriceModel} class="mt-1" />
+					</div>
+					<div>
+						<Label for="new-price-in">In ($/1M)</Label>
+						<Input id="new-price-in" type="number" step="0.001" min="0" bind:value={newPriceIn} class="mt-1" />
+					</div>
+					<div>
+						<Label for="new-price-cached">Cached ($/1M)</Label>
+						<Input id="new-price-cached" type="number" step="0.001" min="0" bind:value={newPriceCached} class="mt-1" />
+					</div>
+					<div>
+						<Label for="new-price-out">Out ($/1M)</Label>
+						<Input id="new-price-out" type="number" step="0.001" min="0" bind:value={newPriceOut} class="mt-1" />
+					</div>
+					<div>
+						<Button variant="secondary" class="w-full" onclick={() => onAddPricingRow()}>
+							<Plus class="h-3.5 w-3.5" aria-hidden="true" />
+							Add model
+						</Button>
+					</div>
+				</div>
+			</Card>
+
+			<div class="flex justify-end">
+				<Button type="submit" disabled={saving}>
+					{saving ? 'Saving...' : 'Save Settings'}
+				</Button>
+			</div>
+		</form>
+	{:else}
+		<Card class="flex items-center gap-2 p-6 text-sm text-muted-foreground">
+			<span class="buffer-ring" aria-hidden="true"></span>
+			Loading settings...
+		</Card>
+	{/if}
+</section>

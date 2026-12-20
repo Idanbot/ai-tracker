@@ -27,20 +27,20 @@ type UsageEvent struct {
 // QuotaSnapshot captures a point-in-time quota measurement from an official poll,
 // local JSONL, passive header, or manual user calibration.
 type QuotaSnapshot struct {
-	ID               int64      `json:"id"`
-	TS               time.Time  `json:"ts"`
-	Provider         string     `json:"provider"`
-	BucketGroup      string     `json:"bucket_group"`
-	PlanType         string     `json:"plan_type"`
-	Source           string     `json:"source"`
-	Has5hWindow      bool       `json:"has_5h_window"`
-	Used5hPct        float64    `json:"used_5h_pct"`
-	Reset5hAt        *time.Time `json:"reset_5h_at,omitempty"`
-	Window5hMins     int        `json:"window_5h_mins"`
-	HasWeeklyWindow  bool       `json:"has_weekly_window"`
-	UsedWeeklyPct    float64    `json:"used_weekly_pct"`
-	ResetWeeklyAt    *time.Time `json:"reset_weekly_at,omitempty"`
-	WindowWeeklyMins int        `json:"window_weekly_mins"`
+	ID                  int64      `json:"id"`
+	TS                  time.Time  `json:"ts"`
+	Provider            string     `json:"provider"`
+	BucketGroup         string     `json:"bucket_group"`
+	PlanType            string     `json:"plan_type"`
+	Source              string     `json:"source"`
+	Has5hWindow         bool       `json:"has_5h_window"`
+	Used5hPct           float64    `json:"used_5h_pct"`
+	Reset5hAt           *time.Time `json:"reset_5h_at,omitempty"`
+	Window5hMins        int        `json:"window_5h_mins"`
+	HasWeeklyWindow     bool       `json:"has_weekly_window"`
+	UsedWeeklyPct       float64    `json:"used_weekly_pct"`
+	ResetWeeklyAt       *time.Time `json:"reset_weekly_at,omitempty"`
+	WindowWeeklyMins    int        `json:"window_weekly_mins"`
 	HasMonthlyWindow    bool       `json:"has_monthly_window"`
 	UsedMonthlyPct      float64    `json:"used_monthly_pct"`
 	ResetMonthlyAt      *time.Time `json:"reset_monthly_at,omitempty"`
@@ -75,12 +75,12 @@ type ModelWeight struct {
 
 // ProviderWindowRatio holds learned weekly percentage burned per full 5h window.
 type ProviderWindowRatio struct {
-	Provider         string    `json:"provider"`
-	BucketGroup      string    `json:"bucket_group"`
-	WeeklyPctPer5h   float64   `json:"weekly_pct_per_full_5h"`
-	SamplesSeen      int       `json:"samples_seen"`
-	Confidence       float64   `json:"confidence"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	Provider       string    `json:"provider"`
+	BucketGroup    string    `json:"bucket_group"`
+	WeeklyPctPer5h float64   `json:"weekly_pct_per_full_5h"`
+	SamplesSeen    int       `json:"samples_seen"`
+	Confidence     float64   `json:"confidence"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // ProviderHealth tracks CLI auth health, circuit-breaker state, schema drift, and CLI updates.
@@ -161,4 +161,29 @@ type ProviderDailyTotal struct {
 	Provider string `json:"provider"`
 	Date     string `json:"date"`
 	Tokens   int64  `json:"tokens"`
+}
+
+// SubscriptionPlan represents a historical or active (IsPresent) paid subscription period.
+type SubscriptionPlan struct {
+	ID              int64     `json:"id"`
+	Provider        string    `json:"provider"`
+	PlanName        string    `json:"plan_name"`
+	MonthlyPriceUSD float64   `json:"monthly_price_usd"`
+	StartMonth      string    `json:"start_month"` // YYYY-MM
+	EndMonth        string    `json:"end_month"`   // YYYY-MM (empty when is_present=true)
+	IsPresent       bool      `json:"is_present"`
+	Note            string    `json:"note"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// DailyTokenPoint aggregates tracked token counts and API-equivalent USD per (date, provider).
+type DailyTokenPoint struct {
+	Date      string  `json:"date"`
+	Provider  string  `json:"provider"`
+	Input     int64   `json:"input"`
+	Cached    int64   `json:"cached"`
+	Output    int64   `json:"output"`
+	Reasoning int64   `json:"reasoning"`
+	Total     int64   `json:"total"`
+	APIUSD    float64 `json:"api_usd"`
 }

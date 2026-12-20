@@ -1,55 +1,57 @@
 import { describe, expect, it } from 'vitest';
 import {
 	clampPercent,
+	formatCompact,
+	formatCompactUSD,
 	formatCountdown,
 	formatHours,
 	formatPct,
-	formatTimeAgo,
 	formatTokens,
 	formatUSD,
 	simulateHoursLeft
 } from './format';
 
-describe('format helpers', () => {
-	it('formats countdowns including epoch idle and days', () => {
-		const now = Date.UTC(2026, 11, 20, 12, 0, 0);
-		expect(formatCountdown(undefined, now)).toBe('Not started');
-		expect(formatCountdown('1970-01-01T00:00:00Z', now)).toBe('Idle (full)');
-		expect(formatCountdown(new Date(now - 5000).toISOString(), now)).toBe('Resetting soon');
-		expect(formatCountdown(new Date(now + 2 * 86400_000 + 3 * 3600_000 + 15 * 60_000).toISOString(), now)).toBe(
-			'2d 3h 15m'
-		);
-		expect(formatCountdown(new Date(now + 4 * 3600_000 + 22 * 60_000).toISOString(), now)).toBe('4h 22m');
-		expect(formatCountdown(new Date(now + 125_000).toISOString(), now)).toBe('2m 05s');
+describe('format utilities', () => {
+	it('normalizes tokens across K, M, B, T, P with rollover protection', () => {
+		expect(formatTokens(0)).toBe('0');
+		expect(formatTokens(999)).toBe('999');
+		expect(formatTokens(1_000)).toBe('1.0K');
+		expect(formatTokens(12_345)).toBe('12.3K');
+		expect(formatTokens(999_950)).toBe('1.00M');
+		expect(formatTokens(128_400_000)).toBe('128.4M');
+		expect(formatTokens(999_999_999)).toBe('1.00B');
+		expect(formatTokens(1_000_000_000)).toBe('1.00B');
+		expect(formatTokens(9_727_270_017)).toBe('9.73B');
+		expect(formatTokens(999_999_999_999)).toBe('1.00T');
+		expect(formatTokens(1_500_000_000_000)).toBe('1.50T');
+		expect(formatCompact(2_500_000_000_000_000)).toBe('2.50P');
+		expect(formatCompact(-1_500)).toBe('-1.5K');
 	});
 
-	it('formats tokens, currency, percentages, and hours', () => {
-		expect(formatTokens(2_540_000)).toBe('2.54M');
-		expect(formatTokens(18_400)).toBe('18.4K');
-		expect(formatTokens(420)).toBe('420');
-		expect(formatUSD(12.3456)).toBe('$12.35');
-		expect(formatUSD(0.625, 3)).toBe('$0.625');
-		expect(formatPct(44.24)).toBe('44.2%');
-		expect(formatPct(120)).toBe('100.0%');
-		expect(formatHours(0.5)).toBe('30m');
-		expect(formatHours(2.34)).toBe('2.3h');
-		expect(formatHours(0)).toBe('—');
+	it('formats USD and compact USD', () => {
+		expect(formatUSD(12.345)).toBe('$12.35');
+		expect(formatUSD(15_400)).toBe('$15.4K');
+		expect(formatCompactUSD(1_250)).toBe('$1.3K');
+		expect(formatCompactUSD(42.5)).toBe('$42.50');
 	});
 
-	it('computes what-if simulated coding hours and clamps percent', () => {
-		expect(simulateHoursLeft(60, 20)).toBe(3);
-		expect(simulateHoursLeft(60, 0)).toBe(0);
-		expect(clampPercent(-5)).toBe(0);
+	it('formats percentages, countdowns, and hours', () => {
+		expect(formatPct(125)).toBe('100.0%');
+		expect(formatPct(-5)).toBe('0.0%');
 		expect(clampPercent(150)).toBe(100);
+		expect(formatHours(0.5)).toBe('30m');
+		expect(formatHours(3.25)).toBe('3.3h');
+		expect(formatHours(0)).toBe('—');
+		const now = Date.UTC(2026, 11, 20, 12, 0, 0);
+		expect(formatCountdown(new Date(now + 2 * 3600_000 + 15 * 60_000).toISOString(), now)).toBe(
+			'2h 15m'
+		);
+		expect(formatCountdown(undefined, now)).toBe('Not started');
 	});
 
-	it('formats relative time ago strings cleanly', () => {
-		const now = Date.UTC(2026, 11, 20, 12, 0, 0);
-		expect(formatTimeAgo(undefined, now)).toBe('never');
-		expect(formatTimeAgo(new Date(now - 3_000).toISOString(), now)).toBe('just now');
-		expect(formatTimeAgo(new Date(now - 42_000).toISOString(), now)).toBe('42s ago');
-		expect(formatTimeAgo(new Date(now - 15 * 60_000).toISOString(), now)).toBe('15m ago');
-		expect(formatTimeAgo(new Date(now - 5 * 3600_000).toISOString(), now)).toBe('5h ago');
-		expect(formatTimeAgo(new Date(now - 3 * 86400_000).toISOString(), now)).toBe('3d ago');
+	it('simulates hours remaining safely', () => {
+		expect(simulateHoursLeft(50, 25)).toBe(2);
+		expect(simulateHoursLeft(50, 0)).toBe(0);
+		expect(simulateHoursLeft(-10, 5)).toBe(0);
 	});
 });

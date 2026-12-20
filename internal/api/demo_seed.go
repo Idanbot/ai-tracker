@@ -31,7 +31,22 @@ func SeedDemoData(s *store.Store, cfg *config.Config, now time.Time) error {
 		Provider: "opencode", BucketGroup: "opencode-go", WeeklyPctPer5h: 20.0, SamplesSeen: 4, Confidence: 0.50, UpdatedAt: now,
 	})
 
-	// Quota snapshots
+	// Multi-day historical snapshots for quota trajectory charts in demo/Lighthouse mode.
+	for d := 6; d >= 1; d-- {
+		ts := now.AddDate(0, 0, -d)
+		_, _ = s.InsertQuotaSnapshot(store.QuotaSnapshot{
+			TS: ts, Provider: "codex", BucketGroup: "codex", PlanType: "plus", Source: "official_poll",
+			Has5hWindow: true, Used5hPct: float64(18 + d*6), Window5hMins: 300,
+			HasWeeklyWindow: true, UsedWeeklyPct: float64(8 + (6-d)*5), WindowWeeklyMins: 10080,
+		})
+		_, _ = s.InsertQuotaSnapshot(store.QuotaSnapshot{
+			TS: ts, Provider: "antigravity", BucketGroup: "gemini-flash-pro", PlanType: "pro", Source: "official_poll",
+			Has5hWindow: true, Used5hPct: float64(14 + d*4), Window5hMins: 300,
+			HasWeeklyWindow: true, UsedWeeklyPct: float64(12 + (6-d)*7), WindowWeeklyMins: 10080,
+		})
+	}
+
+	// Quota snapshots (latest)
 	snaps := []store.QuotaSnapshot{
 		{
 			TS: now.Add(-18 * time.Minute), Provider: "codex", BucketGroup: "codex", PlanType: "plus", Source: "official_poll",
@@ -212,6 +227,20 @@ func SeedDemoData(s *store.Store, cfg *config.Config, now time.Time) error {
 		{Date: now.AddDate(0, 0, -3).Format("2006-01-02"), Tokens: 24_000_000},
 		{Date: now.AddDate(0, 0, -1).Format("2006-01-02"), Tokens: 19_000_000},
 		{Date: now.Format("2006-01-02"), Tokens: 14_000_000},
+	})
+
+	// Seed sample subscription billing history (past + present forecast).
+	_, _ = s.CreateSubscriptionPlan(store.SubscriptionPlan{
+		Provider: "codex", PlanName: "Plus", MonthlyPriceUSD: 20, StartMonth: "2026-06", EndMonth: "2026-09", IsPresent: false, Note: "Historical tier",
+	})
+	_, _ = s.CreateSubscriptionPlan(store.SubscriptionPlan{
+		Provider: "codex", PlanName: "Plus", MonthlyPriceUSD: 20, StartMonth: "2026-10", IsPresent: true, Note: "Active plan",
+	})
+	_, _ = s.CreateSubscriptionPlan(store.SubscriptionPlan{
+		Provider: "antigravity", PlanName: "Google AI Pro", MonthlyPriceUSD: 20, StartMonth: "2026-05", IsPresent: true, Note: "Active plan",
+	})
+	_, _ = s.CreateSubscriptionPlan(store.SubscriptionPlan{
+		Provider: "opencode", PlanName: "Go", MonthlyPriceUSD: 10, StartMonth: "2026-08", IsPresent: true, Note: "Active plan",
 	})
 
 	return nil

@@ -24,6 +24,17 @@ func NewEngine(s *store.Store, getConfig func() *config.Config, notifier Notifie
 	return &Engine{store: s, getConfig: getConfig, notifier: notifier}
 }
 
+type styledNotifier interface {
+	SendStyled(ctx context.Context, severity, rule, title, body string) error
+}
+
+func (e *Engine) sendFormatted(ctx context.Context, severity, rule, title, body string) error {
+	if sn, ok := e.notifier.(styledNotifier); ok {
+		return sn.SendStyled(ctx, severity, rule, title, body)
+	}
+	return e.notifier.Send(ctx, title, body)
+}
+
 // Dispatch persists an alert idempotently via dedupeKey and either sends it immediately
 // or queues it for quiet-hours flush. Urgent alerts bypass quiet hours.
 func (e *Engine) Dispatch(ctx context.Context, now time.Time, dedupeKey, provider, rule, severity, title, body string, urgent bool) (string, error) {
@@ -58,7 +69,7 @@ func (e *Engine) Dispatch(ctx context.Context, now time.Time, dedupeKey, provide
 		return initialStatus, nil
 	}
 
-	if err := e.notifier.Send(ctx, title, body); err != nil {
+	if err := e.sendFormatted(ctx, severity, rule, title, body); err != nil {
 		_ = e.store.UpdateAlertStatus(id, "queued_quiet", nil)
 		_ = e.store.InsertActivityLog(store.ActivityLog{
 			TS:       now,
@@ -100,8 +111,8 @@ func (e *Engine) FlushQuietQueue(ctx context.Context, now time.Time) (int, error
 	for _, a := range queued {
 		lines = append(lines, fmt.Sprintf("• %s: %s", a.Title, a.Body))
 	}
-	title := fmt.Sprintf("[AI Tracker] %d overnight alert(s)", len(queued))
-	if err := e.notifier.Send(ctx, title, strings.Join(lines, "\n")); err != nil {
+	title := fmt.Sprintf("%d overnight alert(s)", len(queued))
+	if err := e.sendFormatted(ctx, "info", "overnight_digest", title, strings.Join(lines, "\n")); err != nil {
 		return 0, err
 	}
 	t := now.UTC()

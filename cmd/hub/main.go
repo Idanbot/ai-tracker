@@ -263,127 +263,25 @@ func runLocalHostWatcher(ctx context.Context, s *store.Store, getCfg func() *con
 			return
 		}
 		cfg := getCfg()
-		totalInserted := 0
-
-		// 1. Codex rollout JSONL files (events only — never insert historic local_jsonl snapshots)
-		for _, dir := range []string{
-			filepath.Join(home, ".codex", "sessions"),
-			filepath.Join(home, ".codex", "archived_sessions"),
-		} {
-			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-				continue
-			}
-			_ = filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
-				if err != nil || entry.IsDir() {
-					return nil
-				}
-				if !strings.HasPrefix(entry.Name(), "rollout-") || !strings.HasSuffix(entry.Name(), ".jsonl") {
-					return nil
-				}
-				key := "local:codex:" + path
-				curStr, _ := s.GetCursor(key)
-				offset, _ := strconv.ParseInt(curStr, 10, 64)
-				res, perr := ingest.ParseCodexRolloutFile(path, hostID, offset)
-				if perr != nil {
-					return nil
-				}
-				totalInserted += persistEvents(cfg, res.Events)
-				if res.NewCursor != "" {
-					_ = s.SetCursor(key, res.NewCursor)
-				}
-				return nil
+		res := ingest.ScanLocalSources(ingest.LocalScanOptions{
+			HostID:           hostID,
+			CodexDir:         filepath.Join(home, ".codex", "sessions"),
+			GeminiDir:        filepath.Join(home, ".gemini"),
+			OpenCodeDBPath:   filepath.Join(home, ".local", "share", "opencode", "opencode.db"),
+			CursorPrefix:     "local:",
+			IncludeSnapshots: false,
+		}, s)
+		if res.OpenCodeErr != nil {
+			log.Printf("local host watcher opencode.db error: %v", res.OpenCodeErr)
+			_ = s.InsertActivityLog(store.ActivityLog{
+				Level:    "warn",
+				Provider: "opencode",
+				Source:   "local-backfill",
+				Summary:  "Local OpenCode DB read failed",
+				Details:  res.OpenCodeErr.Error(),
 			})
 		}
-
-		// 2. Antigravity CLI and App transcripts
-		for _, pair := range []struct{ subdir, client string }{
-			{filepath.Join(".gemini", "antigravity-cli", "brain"), "agy-cli"},
-			{filepath.Join(".gemini", "antigravity", "brain"), "agy-app"},
-		} {
-			root := filepath.Join(home, pair.subdir)
-			if info, err := os.Stat(root); err != nil || !info.IsDir() {
-				continue
-			}
-			_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-				if err != nil || entry.IsDir() || entry.Name() != "transcript.jsonl" {
-					return nil
-				}
-				key := "local:agy:" + path
-				curStr, _ := s.GetCursor(key)
-				offset, _ := strconv.ParseInt(curStr, 10, 64)
-				res, perr := ingest.ParseAntigravityTranscript(path, pair.client, hostID, offset)
-				if perr != nil {
-					return nil
-				}
-				totalInserted += persistEvents(cfg, res.Events)
-				if res.NewCursor != "" {
-					_ = s.SetCursor(key, res.NewCursor)
-				}
-				return nil
-			})
-		}
-
-		// 3. Gemini CLI historic tmp chats (~/.gemini/tmp/*/chats/session-*.json)
-		tmpRoot := filepath.Join(home, ".gemini", "tmp")
-		if info, err := os.Stat(tmpRoot); err == nil && info.IsDir() {
-			_ = filepath.WalkDir(tmpRoot, func(path string, entry os.DirEntry, err error) error {
-				if err != nil || entry.IsDir() {
-					return nil
-				}
-				if filepath.Base(filepath.Dir(path)) != "chats" {
-					return nil
-				}
-				if !strings.HasPrefix(entry.Name(), "session-") || !strings.HasSuffix(entry.Name(), ".json") {
-					return nil
-				}
-				sigKey := "local:sig:gemini-chat:" + path
-				sig := sqlitecopy.FileSignature(path)
-				prevSig, _ := s.GetCursor(sigKey)
-				if sig != "" && sig == prevSig {
-					return nil
-				}
-				res, perr := ingest.ParseGeminiChatFile(path, hostID)
-				if perr != nil {
-					return nil
-				}
-				totalInserted += persistEvents(cfg, res.Events)
-				if sig != "" {
-					_ = s.SetCursor(sigKey, sig)
-				}
-				return nil
-			})
-		}
-
-		// 4. OpenCode SQLite DB (safe on :ro mount; <=64 MiB uses temp snapshot copy)
-		ocDB := filepath.Join(home, ".local", "share", "opencode", "opencode.db")
-		if _, err := os.Stat(ocDB); err == nil {
-			sigKey := "local:sig:opencode:" + ocDB
-			sig := sqlitecopy.FileSignature(ocDB)
-			prevSig, _ := s.GetCursor(sigKey)
-			if sig != "" && sig != prevSig {
-				curKey := "local:opencode:" + ocDB
-				curStr, _ := s.GetCursor(curKey)
-				sinceUnix, _ := strconv.ParseInt(curStr, 10, 64)
-				res, perr := ingest.ParseOpenCodeDB(ocDB, hostID, sinceUnix)
-				if perr != nil {
-					log.Printf("local host watcher opencode.db error: %v", perr)
-					_ = s.InsertActivityLog(store.ActivityLog{
-						Level:    "warn",
-						Provider: "opencode",
-						Source:   "local-backfill",
-						Summary:  "Local OpenCode DB read failed",
-						Details:  perr.Error(),
-					})
-				} else {
-					totalInserted += persistEvents(cfg, res.Events)
-					if res.NewCursor != "" {
-						_ = s.SetCursor(curKey, res.NewCursor)
-					}
-					_ = s.SetCursor(sigKey, sig)
-				}
-			}
-		}
-
+		totalInserted := persistEvents(cfg, res.Batch.Events)
 		if totalInserted > 0 {
 			_ = s.InsertActivityLog(store.ActivityLog{
 				Level:    "info",

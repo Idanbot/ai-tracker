@@ -1,13 +1,25 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="color-scheme" content="light dark" />
+		<script>
+			try {
+				var pref = localStorage.getItem('color-scheme');
+				if (pref === 'light' || pref === 'dark') {
+					document.querySelector('meta[name="color-scheme"]').content = pref;
+				}
+			} catch (_) {
+				// Ignore storage access errors in restricted contexts.
+			}
+		</script>
 		<meta
 			name="description"
 			content="Self-hosted, ToS-safe AI coding agent usage, quota reset planner, real effective cost per 1M tokens, and 1-hour work estimator."
 		/>
-		<meta name="theme-color" content="#09090b" />
+		<meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)" />
+		<meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)" />
 		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 		<title>AI Tracker — Coding Agent Quota &amp; Cost Hub</title>
 		%sveltekit.head%

@@ -1,0 +1,14 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - misspell
+  exclusions:
+    rules:
+      - linters:
+          - errcheck
+        path: _test\.go$
+      - linters:
+          - errcheck
+        text: "Error return value of .*(Close|Flush|Write|SetCursor|InsertActivityLog|UpsertProviderHealth|UpsertModelWeight|UpsertProviderWindowRatio|UpsertProviderAccountSummary|UpsertProviderDailyTotals|InsertExternalUsage|UpdateAlertStatus|InsertAlert|CreateSubscriptionPlan).*"

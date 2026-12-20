@@ -207,6 +207,19 @@ func (s *Store) migrate() error {
 			tokens INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (provider, day)
 		);`,
+
+		`CREATE TABLE IF NOT EXISTS subscription_plans (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			provider TEXT NOT NULL,
+			plan_name TEXT NOT NULL DEFAULT '',
+			monthly_price_usd REAL NOT NULL DEFAULT 0,
+			start_month TEXT NOT NULL,
+			end_month TEXT NOT NULL DEFAULT '',
+			is_present INTEGER NOT NULL DEFAULT 0,
+			note TEXT NOT NULL DEFAULT '',
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_subscription_plans_provider ON subscription_plans(provider, start_month);`,
 	}
 
 	for _, stmt := range stmts {
@@ -1053,6 +1066,156 @@ func (s *Store) SumLocalTokensSince(provider string, since time.Time) (int64, er
 		FROM usage_events
 		WHERE provider = ? AND ts >= ?`, provider, since.UTC().Unix()).Scan(&total)
 	return total, err
+}
+
+// ListSubscriptionPlans returns all saved subscription plan periods ordered chronologically.
+func (s *Store) ListSubscriptionPlans() ([]SubscriptionPlan, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`
+		SELECT id, provider, plan_name, monthly_price_usd, start_month, end_month, is_present, note, updated_at
+		FROM subscription_plans
+		ORDER BY provider ASC, start_month ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SubscriptionPlan
+	for rows.Next() {
+		var p SubscriptionPlan
+		var isPresent int
+		var updated int64
+		if err := rows.Scan(&p.ID, &p.Provider, &p.PlanName, &p.MonthlyPriceUSD, &p.StartMonth, &p.EndMonth, &isPresent, &p.Note, &updated); err != nil {
+			return nil, err
+		}
+		p.IsPresent = isPresent == 1
+		p.UpdatedAt = time.Unix(updated, 0).UTC()
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// CreateSubscriptionPlan inserts a new subscription period and returns it with its assigned ID.
+func (s *Store) CreateSubscriptionPlan(p SubscriptionPlan) (SubscriptionPlan, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	p.UpdatedAt = now
+	if p.IsPresent {
+		p.EndMonth = ""
+	}
+	res, err := s.db.Exec(`
+		INSERT INTO subscription_plans (provider, plan_name, monthly_price_usd, start_month, end_month, is_present, note, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.Provider, p.PlanName, p.MonthlyPriceUSD, p.StartMonth, p.EndMonth, boolToInt(p.IsPresent), p.Note, now.Unix())
+	if err != nil {
+		return p, err
+	}
+	p.ID, err = res.LastInsertId()
+	return p, err
+}
+
+// UpdateSubscriptionPlan modifies an existing subscription period by ID.
+func (s *Store) UpdateSubscriptionPlan(p SubscriptionPlan) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p.IsPresent {
+		p.EndMonth = ""
+	}
+	res, err := s.db.Exec(`
+		UPDATE subscription_plans
+		SET provider=?, plan_name=?, monthly_price_usd=?, start_month=?, end_month=?, is_present=?, note=?, updated_at=?
+		WHERE id=?`,
+		p.Provider, p.PlanName, p.MonthlyPriceUSD, p.StartMonth, p.EndMonth, boolToInt(p.IsPresent), p.Note, time.Now().UTC().Unix(), p.ID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// DeleteSubscriptionPlan removes a subscription period by ID.
+func (s *Store) DeleteSubscriptionPlan(id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`DELETE FROM subscription_plans WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// ListQuotaSnapshotsSince returns official/calibrated quota snapshots ordered ascending by ts.
+func (s *Store) ListQuotaSnapshotsSince(since time.Time) ([]QuotaSnapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`
+		SELECT id, ts, provider, bucket_group, plan_type, source,
+		       has_5h_window, used_5h_pct, reset_5h_at, window_5h_mins,
+		       has_weekly_window, used_weekly_pct, reset_weekly_at, window_weekly_mins,
+		       has_monthly_window, used_monthly_pct, reset_monthly_at,
+		       reset_credits_count, reset_credits_summary, raw_json
+		FROM quota_snapshots
+		WHERE ts >= ? AND source != 'local_jsonl'
+		ORDER BY ts ASC, id ASC`, since.UTC().Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []QuotaSnapshot
+	for rows.Next() {
+		q, err := scanQuotaSnapshot(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *q)
+	}
+	return out, rows.Err()
+}
+
+// ListDailyTokenSeriesSince aggregates daily token counts and API value by (UTC date, provider).
+func (s *Store) ListDailyTokenSeriesSince(since time.Time) ([]DailyTokenPoint, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`
+		SELECT strftime('%Y-%m-%d', ts, 'unixepoch') AS day,
+		       provider,
+		       COALESCE(SUM(input_tokens), 0),
+		       COALESCE(SUM(cached_input_tokens), 0),
+		       COALESCE(SUM(output_tokens), 0),
+		       COALESCE(SUM(reasoning_tokens), 0),
+		       COALESCE(SUM(input_tokens + cached_input_tokens + output_tokens + reasoning_tokens), 0),
+		       COALESCE(SUM(api_equiv_usd), 0)
+		FROM usage_events
+		WHERE ts >= ?
+		GROUP BY day, provider
+		ORDER BY day ASC, provider ASC`, since.UTC().Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DailyTokenPoint
+	for rows.Next() {
+		var p DailyTokenPoint
+		if err := rows.Scan(&p.Date, &p.Provider, &p.Input, &p.Cached, &p.Output, &p.Reasoning, &p.Total, &p.APIUSD); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 type rowScanner interface {

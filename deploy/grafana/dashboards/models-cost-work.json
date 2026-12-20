@@ -15,7 +15,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum by (provider, model, effort) (ai_tracker_api_equivalent_usd_total)",
+          "expr": "topk(10, sum by (provider, model, effort) (ai_tracker_api_equivalent_usd_total))",
           "legendFormat": "{{provider}} {{model}} ({{effort}})"
         }
       ],
@@ -23,31 +23,36 @@
     },
     {
       "id": 2,
-      "title": "Tokens Tracked by Type",
+      "title": "Stacked Tokens Tracked by Type (K/M/B/T)",
       "type": "timeseries",
       "gridPos": { "h": 9, "w": 12, "x": 12, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum by (provider, token_type) (ai_tracker_tokens_total)",
-          "legendFormat": "{{provider}} ({{token_type}})"
+          "expr": "sum by (token_type) (ai_tracker_tokens_total)",
+          "legendFormat": "{{token_type}}"
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": { "fillOpacity": 30, "stacking": { "mode": "normal", "group": "tokens" } }
+        }
+      }
     },
     {
-      "id": 3,
-      "title": "Real Effective USD / 1M Tokens (Quota-Adjusted)",
-      "type": "table",
+      "id": 5,
+      "title": "Tokens per Active Coding Hour (Top 10)",
+      "type": "bargauge",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 9 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "ai_tracker_effective_usd_per_1m_tokens{mode=\"quota_adjusted\"}",
-          "legendFormat": "{{provider}} {{model}} ({{effort}}) {{direction}}",
-          "instant": true
+          "expr": "topk(10, ai_tracker_work_tokens_per_hour)",
+          "legendFormat": "{{provider}} {{model}} ({{effort}})"
         }
       ],
-      "fieldConfig": { "defaults": { "unit": "currencyUSD" } }
+      "fieldConfig": { "defaults": { "unit": "short" } }
     },
     {
       "id": 4,
@@ -57,11 +62,26 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "ai_tracker_work_pct_5h_per_hour",
+          "expr": "topk(10, ai_tracker_work_pct_5h_per_hour)",
           "legendFormat": "{{provider}} {{model}} ({{effort}})"
         }
       ],
       "fieldConfig": { "defaults": { "unit": "percent" } }
+    },
+    {
+      "id": 3,
+      "title": "Real Effective USD / 1M Tokens (Quota-Adjusted vs Raw)",
+      "type": "table",
+      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 17 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "ai_tracker_effective_usd_per_1m_tokens{direction=\"blended\"}",
+          "legendFormat": "{{provider}} {{model}} ({{effort}}) [{{mode}}]",
+          "instant": true
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "currencyUSD" } }
     }
   ]
 }

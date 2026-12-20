@@ -1,4 +1,4 @@
-import type { ModelRow } from './types';
+import type { ModelRow, ModelSortKey, SortDir } from './types';
 
 export interface ModelOption {
 	key: string;
@@ -12,7 +12,8 @@ const EFFORT_RANK: Record<string, number> = {
 	high: 3,
 	xhigh: 4,
 	max: 5,
-	default: 6
+	ultra: 6,
+	default: 7
 };
 
 export function modelKey(provider: string, model: string): string {
@@ -24,6 +25,14 @@ function compareEfforts(a: string, b: string): number {
 	const rb = EFFORT_RANK[b.toLowerCase()] ?? 99;
 	if (ra !== rb) return ra - rb;
 	return a.localeCompare(b);
+}
+
+export function uniqueProviders(rows: ModelRow[]): string[] {
+	const seen = new Set<string>();
+	for (const r of rows) {
+		if (r.provider) seen.add(r.provider);
+	}
+	return Array.from(seen).sort((a, b) => a.localeCompare(b));
 }
 
 export function uniqueModels(rows: ModelRow[], providerFilter = 'all'): ModelOption[] {
@@ -67,14 +76,35 @@ export function filterModelRows(
 	rows: ModelRow[],
 	providerFilter: string,
 	modelFilterKey: string,
-	effortFilter: string
+	effortFilter: string,
+	query = ''
 ): ModelRow[] {
+	const q = query.trim().toLowerCase();
 	return rows.filter((r) => {
 		if (providerFilter !== 'all' && r.provider !== providerFilter) return false;
 		if (modelFilterKey !== 'all' && modelKey(r.provider, r.model) !== modelFilterKey) return false;
 		if (effortFilter !== 'all' && r.effort !== effortFilter) return false;
+		if (q) {
+			const hay = `${r.provider} ${r.model} ${r.effort} ${(r.clients ?? []).join(' ')}`.toLowerCase();
+			if (!hay.includes(q)) return false;
+		}
 		return true;
 	});
+}
+
+export function sortModelRows(rows: ModelRow[], key: ModelSortKey, dir: SortDir): ModelRow[] {
+	const factor = dir === 'asc' ? 1 : -1;
+	return [...rows].sort((a, b) => {
+		if (key === 'model') {
+			return a.model.localeCompare(b.model) * factor;
+		}
+		return ((a[key] ?? 0) - (b[key] ?? 0)) * factor;
+	});
+}
+
+export function paginateRows<T>(rows: T[], expanded: boolean, limit = 5): T[] {
+	if (expanded || rows.length <= limit) return rows;
+	return rows.slice(0, limit);
 }
 
 export function findModelRow(
@@ -84,7 +114,9 @@ export function findModelRow(
 ): ModelRow | null {
 	if (!rows.length) return null;
 	if (!modelFilterKey) return rows[0];
-	const exact = rows.find((r) => modelKey(r.provider, r.model) === modelFilterKey && r.effort === effort);
+	const exact = rows.find(
+		(r) => modelKey(r.provider, r.model) === modelFilterKey && r.effort === effort
+	);
 	if (exact) return exact;
 	return rows.find((r) => modelKey(r.provider, r.model) === modelFilterKey) ?? rows[0];
 }

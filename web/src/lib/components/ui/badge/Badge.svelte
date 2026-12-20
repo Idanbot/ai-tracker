@@ -11,10 +11,10 @@
 	const variants: Record<NonNullable<Props['variant']>, string> = {
 		default: 'bg-secondary text-secondary-foreground border border-border',
 		outline: 'bg-transparent text-muted-foreground border border-border',
-		info: 'bg-[#082f49] text-[#bae6fd] border border-[#0369a1]',
-		success: 'bg-[#052e16] text-[#86efac] border border-[#15803d]',
-		warning: 'bg-[#291a03] text-[#fde68a] border border-[#a16207]',
-		danger: 'bg-[#3b0d0c] text-[#fca5a5] border border-[#b91c1c]'
+		info: 'semantic-info border',
+		success: 'semantic-success border',
+		warning: 'semantic-warning border',
+		danger: 'semantic-danger border'
 	};
 </script>
 

@@ -13,8 +13,12 @@
 
 	const est = $derived(clampPercent(value));
 	const off = $derived(official !== undefined ? clampPercent(official) : est);
-	const fillClass = $derived(
-		est >= 90 ? 'bg-[#f87171]' : est >= 75 ? 'bg-[#fbbf24]' : 'bg-[#38bdf8]'
+	const fillStyle = $derived(
+		est >= 90
+			? 'var(--destructive)'
+			: est >= 75
+				? 'var(--chart-reasoning)'
+				: 'var(--primary)'
 	);
 </script>
 
@@ -24,16 +28,17 @@
 	aria-valuemin={0}
 	aria-valuemax={100}
 	aria-valuenow={Math.round(est)}
-	class={cn('relative h-2.5 w-full overflow-hidden rounded-full bg-[#24242c]', className)}
+	class={cn('relative h-2.5 w-full overflow-hidden rounded-full', className)}
+	style="background-color: var(--track-bg);"
 >
 	<div
-		class={cn('h-full rounded-full transition-[width] duration-300', fillClass)}
-		style={`width: ${est}%`}
+		class="h-full rounded-full transition-[width] duration-300"
+		style={`width: ${est}%; background-color: ${fillStyle};`}
 	></div>
 	{#if official !== undefined && off > 0 && Math.abs(est - off) >= 1}
 		<div
-			class="absolute top-0 h-full w-0.5 bg-[#fafafa]"
-			style={`left: ${off}%`}
+			class="absolute top-0 h-full w-0.5 bg-foreground"
+			style={`left: ${off}%;`}
 			aria-hidden="true"
 		></div>
 	{/if}

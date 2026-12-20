@@ -16,21 +16,21 @@ const (
 
 // WorkEstimate captures 1-hour active coding rates and estimated remaining hours for a (provider, model, effort).
 type WorkEstimate struct {
-	Provider            string  `json:"provider"`
-	Model               string  `json:"model"`
-	Effort              string  `json:"effort"`
-	ActiveSeconds       float64 `json:"active_seconds"`
-	ActiveHours         float64 `json:"active_hours"`
-	EventsCount         int     `json:"events_count"`
-	TokensPerHour       float64 `json:"tokens_per_hour"`
-	InputPerHour        float64 `json:"input_per_hour"`
-	OutputPerHour       float64 `json:"output_per_hour"`
-	Pct5hPerHour        float64 `json:"pct_5h_per_hour"`
-	PctWeeklyPerHour    float64 `json:"pct_weekly_per_hour"`
-	APIUSDPerHour       float64 `json:"api_usd_per_hour"`
-	RealUSDPerHour      float64 `json:"real_usd_per_hour"`
-	EstHoursLeft5h      float64 `json:"est_hours_left_5h"`
-	EstHoursLeftWeekly  float64 `json:"est_hours_left_weekly"`
+	Provider           string  `json:"provider"`
+	Model              string  `json:"model"`
+	Effort             string  `json:"effort"`
+	ActiveSeconds      float64 `json:"active_seconds"`
+	ActiveHours        float64 `json:"active_hours"`
+	EventsCount        int     `json:"events_count"`
+	TokensPerHour      float64 `json:"tokens_per_hour"`
+	InputPerHour       float64 `json:"input_per_hour"`
+	OutputPerHour      float64 `json:"output_per_hour"`
+	Pct5hPerHour       float64 `json:"pct_5h_per_hour"`
+	PctWeeklyPerHour   float64 `json:"pct_weekly_per_hour"`
+	APIUSDPerHour      float64 `json:"api_usd_per_hour"`
+	RealUSDPerHour     float64 `json:"real_usd_per_hour"`
+	EstHoursLeft5h     float64 `json:"est_hours_left_5h"`
+	EstHoursLeftWeekly float64 `json:"est_hours_left_weekly"`
 }
 
 // ComputeWorkEstimates clusters turns separated by <= MaxActiveGap per (provider, client_app, host_id)

@@ -12,7 +12,7 @@
 <input
 	bind:value
 	class={cn(
-		'min-h-9 w-full rounded-md border border-border bg-[#0d0d11] px-3 py-1.5 text-sm text-foreground placeholder:text-[#8c8c96] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-50',
+		'min-h-9 w-full rounded-md border border-border bg-surface px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-50',
 		className
 	)}
 	{...rest}

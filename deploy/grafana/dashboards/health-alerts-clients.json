@@ -1,0 +1,121 @@
+{
+  "uid": "ai-tracker-health",
+  "title": "AI Tracker — Health, Clients & Polling",
+  "tags": ["ai-tracker", "health", "clients"],
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": { "from": "now-7d", "to": "now" },
+  "schemaVersion": 39,
+  "panels": [
+    {
+      "id": 1,
+      "title": "Auth Status (1 = Healthy)",
+      "type": "stat",
+      "gridPos": { "h": 5, "w": 6, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "expr": "ai_tracker_provider_auth_ok", "legendFormat": "{{provider}}" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "RE-LOGIN", "color": "red" }, "1": { "text": "OK", "color": "green" } } }
+          ]
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "Circuit Breaker Open",
+      "type": "stat",
+      "gridPos": { "h": 5, "w": 6, "x": 6, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "expr": "ai_tracker_provider_circuit_open", "legendFormat": "{{provider}}" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "CLOSED", "color": "green" }, "1": { "text": "OPEN", "color": "red" } } }
+          ]
+        }
+      }
+    },
+    {
+      "id": 3,
+      "title": "Schema Drift Detected",
+      "type": "stat",
+      "gridPos": { "h": 5, "w": 6, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "expr": "ai_tracker_provider_schema_drift", "legendFormat": "{{provider}}" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "CLEAN", "color": "green" }, "1": { "text": "DRIFT", "color": "orange" } } }
+          ]
+        }
+      }
+    },
+    {
+      "id": 4,
+      "title": "CLI Update Available",
+      "type": "stat",
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "expr": "ai_tracker_provider_update_available", "legendFormat": "{{provider}}" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "CURRENT", "color": "green" }, "1": { "text": "UPDATE", "color": "blue" } } }
+          ]
+        }
+      }
+    },
+    {
+      "id": 5,
+      "title": "Seconds Since Last Successful Poll",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "time() - ai_tracker_last_poll_timestamp_seconds",
+          "legendFormat": "{{provider}}"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "fillOpacity": 10, "lineWidth": 2 } } }
+    },
+    {
+      "id": 6,
+      "title": "Sessions Tracked by Client & Host (30d)",
+      "type": "bargauge",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "ai_tracker_sessions_total",
+          "legendFormat": "{{provider}} / {{client_app}} ({{host}})"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 } }
+    },
+    {
+      "id": 7,
+      "title": "Active Coding Hours by Client & Host (30d)",
+      "type": "bargauge",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 13 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (provider, client_app, host) (ai_tracker_active_seconds_total) / 3600",
+          "legendFormat": "{{provider}} / {{client_app}} ({{host}})"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "h" } }
+    }
+  ]
+}

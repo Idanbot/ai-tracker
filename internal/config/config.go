@@ -12,21 +12,22 @@ import (
 
 // Config represents the full runtime configuration for ai-tracker-hub.
 type Config struct {
-	Timezone    string                  `yaml:"timezone" json:"timezone"`
-	Listen      string                  `yaml:"listen" json:"listen"`
-	DBPath      string                  `yaml:"db_path" json:"db_path"`
-	WebDir      string                  `yaml:"web_dir" json:"web_dir"`
+	Timezone         string                  `yaml:"timezone" json:"timezone"`
+	Listen           string                  `yaml:"listen" json:"listen"`
+	DBPath           string                  `yaml:"db_path" json:"db_path"`
+	WebDir           string                  `yaml:"web_dir" json:"web_dir"`
 	IngestToken      string                  `yaml:"ingest_token" json:"-"`
 	OpenCodeGoAPIKey string                  `yaml:"opencode_go_api_key" json:"-"`
 	OpenCodeUsageURL string                  `yaml:"opencode_usage_url" json:"-"`
+	PrometheusURL    string                  `yaml:"prometheus_url" json:"-"`
 	ActiveHours      HoursWindow             `yaml:"active_hours" json:"active_hours"`
-	QuietHours  HoursWindow             `yaml:"quiet_hours" json:"quiet_hours"`
-	Polling     PollingConfig           `yaml:"polling" json:"polling"`
-	Hermes      HermesConfig            `yaml:"hermes" json:"hermes"`
-	Telegram    TelegramConfig          `yaml:"telegram" json:"telegram"`
-	Alerts      AlertsConfig            `yaml:"alerts" json:"alerts"`
-	Providers   map[string]ProviderConf `yaml:"providers" json:"providers"`
-	Pricing     []ModelPrice            `yaml:"model_pricing" json:"model_pricing"`
+	QuietHours       HoursWindow             `yaml:"quiet_hours" json:"quiet_hours"`
+	Polling          PollingConfig           `yaml:"polling" json:"polling"`
+	Hermes           HermesConfig            `yaml:"hermes" json:"hermes"`
+	Telegram         TelegramConfig          `yaml:"telegram" json:"telegram"`
+	Alerts           AlertsConfig            `yaml:"alerts" json:"alerts"`
+	Providers        map[string]ProviderConf `yaml:"providers" json:"providers"`
+	Pricing          []ModelPrice            `yaml:"model_pricing" json:"model_pricing"`
 }
 
 // HoursWindow defines a daily hour range [StartHour, EndHour) in Config.Timezone.
@@ -134,8 +135,9 @@ func DefaultConfig() *Config {
 		DBPath:           "./data/ai-tracker.db",
 		WebDir:           "./web/build",
 		OpenCodeUsageURL: "https://opencode.ai/zen/go/v1/usage",
+		PrometheusURL:    "http://prometheus:9090",
 		ActiveHours:      HoursWindow{StartHour: 9, EndHour: 24},
-		QuietHours:  HoursWindow{StartHour: 0, EndHour: 9},
+		QuietHours:       HoursWindow{StartHour: 0, EndHour: 9},
 		Polling: PollingConfig{
 			IntervalMinutes:           60,
 			JitterMinMinutes:          1,
@@ -275,6 +277,9 @@ func (c *Config) ApplyEnv() {
 	}
 	if v := strings.TrimSpace(os.Getenv("OPENCODE_USAGE_URL")); v != "" {
 		c.OpenCodeUsageURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("PROMETHEUS_URL")); v != "" {
+		c.PrometheusURL = strings.TrimRight(v, "/")
 	}
 	if v := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")); v != "" {
 		c.Telegram.BotToken = v

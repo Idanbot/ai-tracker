@@ -1,0 +1,304 @@
+<script lang="ts">
+	import { scaleTime } from 'd3-scale';
+	import { AreaChart, BarChart, LineChart } from 'layerchart';
+	import Badge from '$lib/components/ui/badge/Badge.svelte';
+	import Card from '$lib/components/ui/card/Card.svelte';
+	import { formatTokens, formatUSD } from '$lib/format';
+	import type { ModelRow, RangeID, TimeseriesPayload } from '$lib/types';
+
+	interface Props {
+		data: TimeseriesPayload | null;
+		loading: boolean;
+		models: ModelRow[];
+		rangeDays: RangeID;
+	}
+
+	let { data, loading, models, rangeDays }: Props = $props();
+
+	interface TokenDayRow {
+		date: Date;
+		label: string;
+		input: number;
+		cached: number;
+		output: number;
+		reasoning: number;
+	}
+
+	const dailyTokenRows = $derived.by<TokenDayRow[]>(() => {
+		if (!data?.daily_tokens?.length) return [];
+		const agg = new Map<string, TokenDayRow>();
+		for (const pt of data.daily_tokens) {
+			let row = agg.get(pt.date);
+			if (!row) {
+				row = {
+					date: new Date(`${pt.date}T00:00:00Z`),
+					label: pt.date,
+					input: 0,
+					cached: 0,
+					output: 0,
+					reasoning: 0
+				};
+				agg.set(pt.date, row);
+			}
+			row.input += pt.input;
+			row.cached += pt.cached;
+			row.output += pt.output;
+			row.reasoning += pt.reasoning;
+		}
+		return Array.from(agg.values()).sort((a, b) => a.date.getTime() - b.date.getTime());
+	});
+
+	interface QuotaRow {
+		ts: Date;
+		codex: number | null;
+		antigravity: number | null;
+		opencode: number | null;
+	}
+
+	const quotaRows = $derived.by<QuotaRow[]>(() => {
+		if (!data?.quota_series?.length) return [];
+		const weekly = data.quota_series.filter((q) => q.window === 'weekly');
+		const pts = weekly.length > 0 ? weekly : data.quota_series;
+		const agg = new Map<string, QuotaRow>();
+		for (const pt of pts) {
+			const bucketTs = pt.ts.slice(0, 16);
+			let row = agg.get(bucketTs);
+			if (!row) {
+				row = { ts: new Date(pt.ts), codex: null, antigravity: null, opencode: null };
+				agg.set(bucketTs, row);
+			}
+			if (pt.provider === 'codex') row.codex = Math.max(row.codex ?? 0, pt.pct);
+			else if (pt.provider === 'antigravity')
+				row.antigravity = Math.max(row.antigravity ?? 0, pt.pct);
+			else if (pt.provider === 'opencode') row.opencode = Math.max(row.opencode ?? 0, pt.pct);
+		}
+		return Array.from(agg.values()).sort((a, b) => a.ts.getTime() - b.ts.getTime());
+	});
+
+	const topModelBars = $derived(
+		models.slice(0, 6).map((m) => ({
+			label: `${m.model} (${m.effort})`,
+			api_usd: Number(m.api_equiv_usd.toFixed(2))
+		}))
+	);
+
+	// Build a crisp 52-week x 7-day heatmap matrix ending today.
+	const heatmapCells = $derived.by(() => {
+		const map = new Map<string, number>();
+		let maxVal = 0;
+		for (const d of data?.activity_heatmap ?? []) {
+			map.set(d.date, d.tokens);
+			if (d.tokens > maxVal) maxVal = d.tokens;
+		}
+		const today = new Date();
+		today.setUTCHours(0, 0, 0, 0);
+		const cells: { date: string; tokens: number; level: number }[] = [];
+		const totalDays = 364;
+		for (let i = totalDays - 1; i >= 0; i--) {
+			const dt = new Date(today.getTime() - i * 86400_000);
+			const key = dt.toISOString().slice(0, 10);
+			const tok = map.get(key) ?? 0;
+			let level = 0;
+			if (tok > 0 && maxVal > 0) {
+				const ratio = tok / maxVal;
+				if (ratio > 0.66) level = 4;
+				else if (ratio > 0.35) level = 3;
+				else if (ratio > 0.12) level = 2;
+				else level = 1;
+			}
+			cells.push({ date: key, tokens: tok, level });
+		}
+		return { cells, maxVal };
+	});
+
+	const rangeLabel = $derived(rangeDays === 'all' ? 'All' : rangeDays);
+</script>
+
+<section aria-labelledby="charts-heading" class="space-y-4">
+	<div class="flex flex-wrap items-center justify-between gap-2">
+		<div>
+			<h2 id="charts-heading" class="text-lg font-semibold text-foreground">
+				Trends, Token Mix &amp; Activity Heatmap
+			</h2>
+			<p class="text-xs text-muted-foreground">
+				Interactive LayerChart visuals backed by Prometheus time-series with SQLite fallback.
+			</p>
+		</div>
+		<div class="flex items-center gap-2">
+			{#if loading}
+				<span class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+					<span class="buffer-ring !h-3.5 !w-3.5" aria-hidden="true"></span>
+					Buffering series…
+				</span>
+			{:else if data}
+				<Badge variant={data.source === 'prometheus' ? 'success' : 'info'}>
+					Source: {data.source === 'prometheus' ? 'Prometheus' : 'SQLite history'}
+				</Badge>
+			{/if}
+		</div>
+	</div>
+
+	<div class="grid gap-4 lg:grid-cols-2">
+		<Card class="p-4">
+			<div class="mb-2 flex items-center justify-between">
+				<h3 class="text-sm font-semibold text-foreground">
+					Stacked Token Mix ({rangeLabel})
+				</h3>
+				<div class="flex flex-wrap gap-2 text-[10px] text-muted-foreground">
+					<span class="inline-flex items-center gap-1">
+						<span class="h-2 w-2 rounded-full" style="background: var(--chart-cached);"></span>Cached
+					</span>
+					<span class="inline-flex items-center gap-1">
+						<span class="h-2 w-2 rounded-full" style="background: var(--chart-input);"></span>Input
+					</span>
+					<span class="inline-flex items-center gap-1">
+						<span class="h-2 w-2 rounded-full" style="background: var(--chart-output);"></span>Output
+					</span>
+					<span class="inline-flex items-center gap-1">
+						<span class="h-2 w-2 rounded-full" style="background: var(--chart-reasoning);"></span>Reason
+					</span>
+				</div>
+			</div>
+			<div class="h-60 w-full">
+				{#if loading}
+					<div class="loading-shimmer h-full w-full rounded-lg"></div>
+				{:else if dailyTokenRows.length > 0}
+					<AreaChart
+						data={dailyTokenRows}
+						x="date"
+						xScale={scaleTime()}
+						seriesLayout="stack"
+						padding={{ left: 48, right: 12, top: 8, bottom: 24 }}
+						props={{
+							yAxis: { format: (v: number) => formatTokens(v) },
+							xAxis: { format: (d: Date) => d.toISOString().slice(5, 10) }
+						}}
+						series={[
+							{ key: 'cached', label: 'Cached Input', value: 'cached', color: 'var(--chart-cached)' },
+							{ key: 'input', label: 'Input', value: 'input', color: 'var(--chart-input)' },
+							{ key: 'output', label: 'Output', value: 'output', color: 'var(--chart-output)' },
+							{ key: 'reasoning', label: 'Reasoning', value: 'reasoning', color: 'var(--chart-reasoning)' }
+						]}
+					/>
+				{:else}
+					<div class="flex h-full items-center justify-center text-xs text-muted-foreground">
+						No daily token series available in this range.
+					</div>
+				{/if}
+			</div>
+		</Card>
+
+		<Card class="p-4">
+			<div class="mb-2 flex items-center justify-between">
+				<h3 class="text-sm font-semibold text-foreground">
+					Weekly Quota % Trajectory
+				</h3>
+				<div class="flex flex-wrap gap-2 text-[10px] text-muted-foreground">
+					<span class="inline-flex items-center gap-1">
+						<span class="h-2 w-2 rounded-full" style="background: var(--chart-codex);"></span>Codex
+					</span>
+					<span class="inline-flex items-center gap-1">
+						<span class="h-2 w-2 rounded-full" style="background: var(--chart-antigravity);"></span>Google AI
+					</span>
+					<span class="inline-flex items-center gap-1">
+						<span class="h-2 w-2 rounded-full" style="background: var(--chart-opencode);"></span>OpenCode
+					</span>
+				</div>
+			</div>
+			<div class="h-60 w-full">
+				{#if loading}
+					<div class="loading-shimmer h-full w-full rounded-lg"></div>
+				{:else if quotaRows.length > 0}
+					<LineChart
+						data={quotaRows}
+						x="ts"
+						xScale={scaleTime()}
+						yDomain={[0, 100]}
+						padding={{ left: 40, right: 12, top: 8, bottom: 24 }}
+						props={{
+							yAxis: { format: (v: number) => `${Math.round(v)}%` },
+							xAxis: { format: (d: Date) => d.toISOString().slice(5, 10) }
+						}}
+						series={[
+							{ key: 'codex', label: 'Codex', value: 'codex', color: 'var(--chart-codex)' },
+							{ key: 'antigravity', label: 'Google AI', value: 'antigravity', color: 'var(--chart-antigravity)' },
+							{ key: 'opencode', label: 'OpenCode', value: 'opencode', color: 'var(--chart-opencode)' }
+						]}
+					/>
+				{:else}
+					<div class="flex h-full items-center justify-center text-xs text-muted-foreground">
+						Quota trajectory populates after official polls accumulate.
+					</div>
+				{/if}
+			</div>
+		</Card>
+	</div>
+
+	<div class="grid gap-4 lg:grid-cols-12">
+		<Card class="p-4 lg:col-span-5">
+			<h3 class="mb-2 text-sm font-semibold text-foreground">
+				Top Models by API-Equiv Value ({rangeLabel})
+			</h3>
+			<div class="h-56 w-full">
+				{#if topModelBars.length > 0}
+					<BarChart
+						data={topModelBars}
+						x="api_usd"
+						y="label"
+						orientation="horizontal"
+						padding={{ left: 128, right: 16, top: 6, bottom: 24 }}
+						props={{
+							xAxis: { format: (v: number) => formatUSD(v, 0) }
+						}}
+						series={[{ key: 'api_usd', label: 'API Value', value: 'api_usd', color: 'var(--primary)' }]}
+					/>
+				{:else}
+					<div class="flex h-full items-center justify-center text-xs text-muted-foreground">
+						No model data yet.
+					</div>
+				{/if}
+			</div>
+		</Card>
+
+		<Card class="p-4 lg:col-span-7">
+			<div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+				<div>
+					<h3 class="text-sm font-semibold text-foreground">365-Day Activity Heatmap</h3>
+					<p class="text-[11px] text-muted-foreground">
+						Peak day: <span class="tabular-nums font-medium text-foreground">{formatTokens(heatmapCells.maxVal)}</span> tokens (deduped across local &amp; Codex account totals).
+					</p>
+				</div>
+				<div class="flex items-center gap-1 text-[10px] text-muted-foreground">
+					<span>Less</span>
+					{#each [0, 1, 2, 3, 4] as lv (lv)}
+						<span
+							class="h-2.5 w-2.5 rounded-[2px]"
+							style={`background-color: var(--heat-${lv});`}
+							aria-hidden="true"
+						></span>
+					{/each}
+					<span>More</span>
+				</div>
+			</div>
+			{#if loading}
+				<div class="loading-shimmer h-28 w-full rounded-lg"></div>
+			{:else}
+				<div class="overflow-x-auto pb-1">
+					<div
+						class="grid grid-flow-col grid-rows-7 gap-[3px]"
+						role="img"
+						aria-label="365-day token activity heatmap"
+					>
+						{#each heatmapCells.cells as cell (cell.date)}
+							<span
+								class="h-2.5 w-2.5 rounded-[2px] transition-transform hover:scale-125"
+								style={`background-color: var(--heat-${cell.level});`}
+								title={`${cell.date}: ${formatTokens(cell.tokens)} tokens`}
+							></span>
+						{/each}
+					</div>
+				</div>
+			{/if}
+		</Card>
+	</div>
+</section>

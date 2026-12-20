@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
+	"html"
 	"net/http"
 	"strings"
 	"time"
@@ -23,23 +23,87 @@ type TelegramClient struct {
 	HTTPClient *http.Client
 }
 
-// Send posts a plain formatted message to Telegram's sendMessage endpoint.
+// FormatTelegramHTML renders a clean, HTML-escaped Telegram message with AI-Tracker branding and emojis.
+func FormatTelegramHTML(severity, rule, title, body string) string {
+	badge := alertEmoji(severity, rule)
+	cleanTitle := strings.TrimSpace(title)
+	cleanBody := strings.TrimSpace(body)
+
+	var b strings.Builder
+	b.WriteString("🤖 <b>AI-Tracker</b>")
+	if rule != "" {
+		b.WriteString("  ·  <code>")
+		b.WriteString(html.EscapeString(rule))
+		b.WriteString("</code>")
+	}
+	b.WriteString("\n━━━━━━━━━━━━━━━━━━\n")
+	b.WriteString(badge)
+	b.WriteString(" <b>")
+	b.WriteString(html.EscapeString(cleanTitle))
+	b.WriteString("</b>")
+	if cleanBody != "" {
+		b.WriteString("\n\n")
+		b.WriteString(html.EscapeString(cleanBody))
+	}
+	return b.String()
+}
+
+func alertEmoji(severity, rule string) string {
+	switch strings.ToLower(strings.TrimSpace(rule)) {
+	case "auth_expired":
+		return "🔐"
+	case "schema_drift":
+		return "🧩"
+	case "threshold_5h_crit":
+		return "🚨"
+	case "threshold_5h_warn", "threshold_weekly_warn":
+		return "⚠️"
+	case "weekly_48h_underuse":
+		return "📉"
+	case "reset_weekly", "reset_monthly", "reset_5h":
+		return "🔄"
+	case "start_clock_nudge":
+		return "⏱️"
+	case "cli_update_available":
+		return "⬆️"
+	case "test_alert":
+		return "✅"
+	case "overnight_digest":
+		return "🌙"
+	}
+	switch strings.ToLower(strings.TrimSpace(severity)) {
+	case "critical":
+		return "🚨"
+	case "warning":
+		return "⚠️"
+	default:
+		return "ℹ️"
+	}
+}
+
+// SendStyled sends an HTML-formatted message with AI-Tracker header, rule badge, and severity emoji.
+func (c *TelegramClient) SendStyled(ctx context.Context, severity, rule, title, body string) error {
+	return c.sendHTML(ctx, FormatTelegramHTML(severity, rule, title, body))
+}
+
+// Send posts a styled HTML message using default info styling (satisfies Notifier).
 func (c *TelegramClient) Send(ctx context.Context, title, body string) error {
+	return c.sendHTML(ctx, FormatTelegramHTML("info", "", title, body))
+}
+
+func (c *TelegramClient) sendHTML(ctx context.Context, htmlText string) error {
 	if c.BotToken == "" || c.ChatID == "" {
-		return fmt.Errorf("telegram bot_token and chat_id must be configured")
+		return &configError{msg: "telegram bot_token and chat_id must be configured"}
 	}
 	base := strings.TrimRight(c.APIBaseURL, "/")
 	if base == "" {
 		base = "https://api.telegram.org"
 	}
-	endpoint := fmt.Sprintf("%s/bot%s/sendMessage", base, c.BotToken)
-	text := title
-	if body != "" {
-		text = title + "\n" + body
-	}
+	endpoint := base + "/bot" + c.BotToken + "/sendMessage"
 	payload, err := json.Marshal(map[string]any{
 		"chat_id":                  c.ChatID,
-		"text":                     text,
+		"text":                     htmlText,
+		"parse_mode":               "HTML",
 		"disable_web_page_preview": true,
 	})
 	if err != nil {
@@ -60,7 +124,17 @@ func (c *TelegramClient) Send(ctx context.Context, title, body string) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("telegram returned HTTP %d", resp.StatusCode)
+		return &httpStatusError{code: resp.StatusCode}
 	}
 	return nil
+}
+
+type configError struct{ msg string }
+
+func (e *configError) Error() string { return e.msg }
+
+type httpStatusError struct{ code int }
+
+func (e *httpStatusError) Error() string {
+	return http.StatusText(e.code)
 }

@@ -40,6 +40,12 @@ type Exporter struct {
 	schemaDrift     *prometheus.GaugeVec
 	updateAvail     *prometheus.GaugeVec
 	lastPollTS      *prometheus.GaugeVec
+	subTotalSpent   *prometheus.GaugeVec
+	subMonthlyRate  *prometheus.GaugeVec
+	subMonthsPaid   *prometheus.GaugeVec
+	cacheHitRatio   *prometheus.GaugeVec
+	acctLifetimeTok *prometheus.GaugeVec
+	acctStreakDays  *prometheus.GaugeVec
 }
 
 // NewExporter creates a dedicated Prometheus registry and registers all ai_tracker_* metrics.
@@ -139,6 +145,30 @@ func NewExporter() *Exporter {
 			Name: "ai_tracker_last_poll_timestamp_seconds",
 			Help: "Unix timestamp of last successful quota poll.",
 		}, []string{"provider"}),
+		subTotalSpent: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "ai_tracker_subscription_total_spent_usd",
+			Help: "Cumulative paid subscription spend across elapsed months per provider.",
+		}, []string{"provider"}),
+		subMonthlyRate: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "ai_tracker_subscription_monthly_run_rate_usd",
+			Help: "Active monthly subscription run-rate per provider.",
+		}, []string{"provider"}),
+		subMonthsPaid: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "ai_tracker_subscription_months_paid",
+			Help: "Total elapsed months paid per provider.",
+		}, []string{"provider"}),
+		cacheHitRatio: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "ai_tracker_cache_hit_ratio",
+			Help: "Fraction of input tokens served from cache [0..1] over the active 30-day window.",
+		}, []string{"provider"}),
+		acctLifetimeTok: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "ai_tracker_account_lifetime_tokens",
+			Help: "Account-wide lifetime tokens reported by official provider RPCs.",
+		}, []string{"provider"}),
+		acctStreakDays: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "ai_tracker_account_streak_days",
+			Help: "Current active day streak reported by official provider RPCs.",
+		}, []string{"provider"}),
 	}
 	reg.MustRegister(
 		e.tokensTotal, e.apiUSDTotal, e.activeSecTotal, e.sessionsTotal,
@@ -146,6 +176,8 @@ func NewExporter() *Exporter {
 		e.externalPct, e.plannerNeeded, e.plannerFitting, e.learnedWeekly5h, e.learnedConf,
 		e.effUSDPer1M, e.workTokPerHr, e.workPct5hPerHr,
 		e.authOK, e.circuitOpen, e.schemaDrift, e.updateAvail, e.lastPollTS,
+		e.subTotalSpent, e.subMonthlyRate, e.subMonthsPaid, e.cacheHitRatio,
+		e.acctLifetimeTok, e.acctStreakDays,
 	)
 	return e
 }
@@ -184,6 +216,12 @@ func (e *Exporter) Refresh(s *store.Store, cfg *config.Config, now time.Time) {
 	e.schemaDrift.Reset()
 	e.updateAvail.Reset()
 	e.lastPollTS.Reset()
+	e.subTotalSpent.Reset()
+	e.subMonthlyRate.Reset()
+	e.subMonthsPaid.Reset()
+	e.cacheHitRatio.Reset()
+	e.acctLifetimeTok.Reset()
+	e.acctStreakDays.Reset()
 
 	since30d := now.AddDate(0, 0, -30)
 	events, err := s.ListUsageEventsSince("", since30d)
@@ -337,6 +375,37 @@ func (e *Exporter) Refresh(s *store.Store, cfg *config.Config, now time.Time) {
 		e.updateAvail.WithLabelValues(name).Set(boolFloat(h.UpdateAvailable))
 		if h.LastSuccessAt != nil {
 			e.lastPollTS.WithLabelValues(name).Set(float64(h.LastSuccessAt.Unix()))
+		}
+	}
+
+	// Cache hit ratio per provider over the active 30-day window.
+	inByProv := map[string]float64{}
+	cachedByProv := map[string]float64{}
+	for k, v := range tokMap {
+		inByProv[k.provider] += v[0]
+		cachedByProv[k.provider] += v[1]
+	}
+	for prov, cached := range cachedByProv {
+		denom := inByProv[prov] + cached
+		if denom > 0 {
+			e.cacheHitRatio.WithLabelValues(prov).Set(cached / denom)
+		}
+	}
+
+	// Subscription billing history & forecast.
+	plans, _ := s.ListSubscriptionPlans()
+	billing := analytics.ComputeBillingSummary(cfg, plans, now)
+	for _, bp := range billing.ByProvider {
+		e.subTotalSpent.WithLabelValues(bp.Provider).Set(bp.TotalSpentUSD)
+		e.subMonthlyRate.WithLabelValues(bp.Provider).Set(bp.CurrentMonthlyUSD)
+		e.subMonthsPaid.WithLabelValues(bp.Provider).Set(float64(bp.TotalMonthsPaid))
+	}
+
+	// Official account-wide lifetime metrics (e.g., Codex account/usage/read).
+	if summaries, err := s.ListProviderAccountSummaries(); err == nil {
+		for _, sum := range summaries {
+			e.acctLifetimeTok.WithLabelValues(sum.Provider).Set(float64(sum.LifetimeTokens))
+			e.acctStreakDays.WithLabelValues(sum.Provider).Set(float64(sum.CurrentStreakDays))
 		}
 	}
 }

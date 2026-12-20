@@ -1,4 +1,4 @@
-.PHONY: build test test-go test-web web-build lighthouse gitleaks docker-build clean
+.PHONY: build test test-go test-web lint lint-go lint-web lint-yaml web-build lighthouse gitleaks docker-build clean
 
 BINARY_HUB := bin/ai-tracker-hub
 BINARY_AGENT := bin/ai-tracker-agent
@@ -14,11 +14,24 @@ build:
 test: test-go test-web
 
 test-go:
-	go vet ./...
-	go test -race -v ./...
+	go vet ./cmd/... ./internal/...
+	go test -race -v ./cmd/... ./internal/...
 
 test-web:
 	cd web && npm run check && npm test -- --run
+
+lint: lint-go lint-web lint-yaml
+
+lint-go:
+	test -z "$$(gofmt -l cmd internal)"
+	go vet ./...
+	golangci-lint run ./...
+
+lint-web:
+	cd web && npm run lint && npm run check
+
+lint-yaml:
+	yamllint -c .yamllint.yml .github/ config.example.yaml deploy/
 
 web-build:
 	cd web && npm run build

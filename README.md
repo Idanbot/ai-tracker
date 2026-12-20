@@ -2,21 +2,29 @@
 
 [![CI](https://github.com/Idanbot/ai-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/Idanbot/ai-tracker/actions/workflows/ci.yml)
 [![Release](https://github.com/Idanbot/ai-tracker/actions/workflows/release.yml/badge.svg)](https://github.com/Idanbot/ai-tracker/actions/workflows/release.yml)
-[![Version](https://img.shields.io/badge/version-v0.1.0-0284c7)](https://github.com/Idanbot/ai-tracker/releases)
+[![Version](https://img.shields.io/github/v/release/Idanbot/ai-tracker?color=0284c7)](https://github.com/Idanbot/ai-tracker/releases)
 [![Go](https://img.shields.io/badge/go-1.27-00ADD8?logo=go&logoColor=white)](go.mod)
 [![SvelteKit](https://img.shields.io/badge/SvelteKit-3-FF3E00?logo=svelte&logoColor=white)](web/package.json)
-[![Lighthouse Desktop](https://img.shields.io/badge/Lighthouse%20Desktop-100-16a34a)](.github/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-eab308)](LICENSE)
+[![Lighthouse Desktop](https://img.shields.io/badge/Lighthouse%20Desktop-99--100-16a34a)](.github/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/Idanbot/ai-tracker?color=eab308)](LICENSE)
 
-Self-hosted, ToS-safe usage tracker, quota reset planner, real effective `$/1M` cost analyzer, and 1-hour active work estimator for **Codex Plus**, **Google AI Pro (Antigravity)**, **OpenCode Go** (including **Hermes Agent**), and future providers (`claude`).
+Self-hosted, ToS-safe usage tracker, quota reset planner, subscription ROI & **Total Spent** ledger, real effective `$/1M` cost analyzer, and 1-hour active work estimator for **Codex Plus**, **Google AI Pro (Antigravity)**, **OpenCode Go** (including **Hermes Agent**), and future providers (`claude`).
 
 ## Features & Architecture
 
-- **`cmd/hub`** (Go + pure-Go SQLite): Runs on your homelab over Tailscale. Handles OTLP/JSON ingestion, safe read-only WAL snapshots of Hermes `state.db`, local host backfill (`~/.codex`, `~/.gemini`, `~/.local/share/opencode`), hourly jittered (`1–13m`) waking-hours official CLI/API polling (`agy usage --json`, `codex app-server` JSON-RPC `account/rateLimits/read` + `account/usage/read`, OpenCode Go official Usage API via `OPENCODE_GO_API_KEY`), auth circuit breaker, daily CLI version update checks, online weight learner + external drift attribution (separates work PC / web / phone / cloud usage), `<5%` weekly 5h-reset planner, outbound-only Telegram alerts, Prometheus `/metrics`, and serves the embedded SvelteKit UI.
-- **`cmd/agent`** (Go): Lightweight collector for dev machines (with local SQLite offline queue) watching `~/.codex/sessions/**/rollout-*.jsonl` (plus `archived_sessions/`), `~/.gemini/antigravity-cli/brain/`, `~/.gemini/antigravity/brain/`, `~/.gemini/tmp/*/chats/session-*.json`, and `~/.local/share/opencode/opencode.db`.
+- **`cmd/hub`** (Go 1.27 + pure-Go SQLite): Runs on your homelab over Tailscale. Handles OTLP/JSON ingestion, safe read-only WAL snapshots of Hermes `state.db`, shared local host backfill (`internal/ingest/scanner.go`), hourly jittered (`1–13m`) waking-hours official CLI/API polling (`agy usage --json`, `codex app-server` JSON-RPC `account/rateLimits/read` + `account/usage/read`, OpenCode Go Usage API via `OPENCODE_GO_API_KEY`), auth circuit breaker, daily CLI version update checks, online weight learner + external drift attribution, `<5%` weekly 5h-reset planner, billing history API (`/api/v1/billing/plans`), Prometheus-backed timeseries proxy (`/api/v1/timeseries` with SQLite fallback), HTML/emoji Telegram alerts (`🤖 AI-Tracker`), Prometheus `/metrics`, and serves the static SvelteKit UI.
+- **`cmd/agent`** (Go): Lightweight collector for dev machines (with local SQLite offline queue) using the shared `ingest.ScanLocalSources` scanner across `~/.codex/sessions/**/rollout-*.jsonl` (plus `archived_sessions/`), `~/.gemini/antigravity-cli/brain/`, `~/.gemini/antigravity/brain/`, `~/.gemini/tmp/*/chats/session-*.json`, and `~/.local/share/opencode/opencode.db`.
 - **`plugins/opencode`**: Thin passive OpenCode plugin capturing `opencode-allowance` / `retry-after` response headers.
-- **`web/`** (SvelteKit 2 + Svelte 5 + Tailwind CSS v4 + shadcn-svelte): Live quota cockpit with connection indicators, `7d / 14d / 30d / 90d / All` range selector, split per-model **Effort** selectors in both the What-If Simulator and Model Breakdown, account-wide historic coverage (Codex `account/usage/read`), `raw` vs `quota-adjusted $/1M` cost toggle, 1-hour work rates, calibration modal, runtime settings, and structured Logs & Errors modal.
-- **`deploy/`**: Docker Compose stack (`caddy`, `hub`, `prometheus`, `grafana` with provisioned dashboards).
+- **`web/`** (SvelteKit 3 + Svelte 5 + Vite 8 + Tailwind CSS 4.3 + LayerChart 2.17):
+  - **2026 Light / Dark / Auto theme** (`light-dark()` tokens + `<meta name="color-scheme">` + FOUC-free inline script) with GPU-composited buffering/sync/live animations (`prefers-reduced-motion` aware).
+  - **Compact number normalization** (`K`, `M`, `B`, `T`, `P`, `E` with automatic rollover: `1000M → 1.00B`, `1000B → 1.00T`).
+  - **Overview & Quotas**: Radial quota rings + official vs forward-estimated progress bars, cascading **Provider → Model → Effort** What-If simulator, and lazy-loaded **LayerChart** stacked token mix, weekly quota % trajectory (Prometheus or SQLite fallback), top-model bar chart, and 365-day activity heatmap.
+  - **ROI, Models & 1h Work**: **Total Spent** KPI + manual subscription history modal (`Present` flag keeps active plans forecasting automatically), search + Provider/Model/Effort filters, sortable columns, and collapsed top-5 default view with **Show more**.
+- **`deploy/grafana/`**: 4 provisioned Grafana dashboards (`AI Tracker`):
+  1. `overview-quotas.json` — Quotas, burn-down timeline, cache hit ratio, reset countdowns, 5h planner, external drift.
+  2. `models-cost-work.json` — API value, stacked K/M/B/T tokens, tokens/hr, 1h burn rate, real effective `$/1M`.
+  3. `cost-roi-history.json` — Total Spent vs API value, monthly run-rate, paid months, lifetime tokens & streak.
+  4. `health-alerts-clients.json` — Auth/circuit/drift/update status, poll age, active sessions & coding hours by client/host.
 
 ## Quick Start (Homelab Server with Tailscale)
 
@@ -34,7 +42,7 @@ Self-hosted, ToS-safe usage tracker, quota reset planner, real effective `$/1M` 
    docker compose -f deploy/docker-compose.yml --env-file .env up -d --build
    ```
    - Web UI: `http://<your-host>/` (or `https://<your-host>.<tailnet>.ts.net/` when Tailscale HTTPS is enabled in `deploy/caddy/Caddyfile`)
-   - Grafana: `/grafana/`
+   - Grafana: `/grafana/` (4 provisioned dashboards in the **AI Tracker** folder)
    - Prometheus metrics: `/metrics`
 
 ## Local Dev-Machine Collector (`ai-tracker-agent`)
@@ -73,17 +81,18 @@ Forward sanitized metadata events (no prompt/code text) to `POST /api/v1/hooks/a
 1. Add `claude` to `ENABLED_PROVIDERS` and set `INSTALL_CLAUDE=true` / `CLAUDE_AUTH_DIR` in `.env`.
 2. Toggle `claude` on inside **Settings** in the Web UI.
 
-## Local Development, CI & Verification
+## Local Development, Linting & CI
 
 ```bash
 make test        # go vet + Go -race tests + svelte-check + Vitest tests
+make lint        # gofmt + golangci-lint + ESLint + svelte-check + yamllint
 make build       # Build bin/ai-tracker-hub and bin/ai-tracker-agent
 make web-build   # Build static SvelteKit bundle into web/build
 make lighthouse  # Run mobile & desktop Lighthouse audit against demo-seeded hub
 make gitleaks    # Run gitleaks secret scan across repo history
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) runs **gitleaks + PII guard**, **Go vet/test/build**, **svelte-check + Vitest + SvelteKit build**, **mobile & desktop Lighthouse gates** (`Desktop >= 95, Mobile median-of-3 >= 80, A11y/BP/SEO >= 95, CLS <= 0.05`), and **Docker Compose / Dockerfile build validation** on every push and PR to `main`. Tagged releases (`v*.*.*`) publish cross-platform `linux/amd64` and `linux/arm64` binaries plus the static web bundle and `SHA256SUMS.txt` via `.github/workflows/release.yml`.
+GitHub Actions (`.github/workflows/ci.yml`) runs **gitleaks + PII guard**, **full linting (`gofmt`, `golangci-lint`, `eslint`, `svelte-check`, `yamllint`, `hadolint`, Compose validation)**, **Go vet/test/build**, **Vitest + SvelteKit build**, **mobile & desktop Lighthouse gates** (`Desktop >= 95, Mobile median-of-3 >= 80, A11y/BP/SEO >= 95, CLS <= 0.05`), and **Docker image build validation** on every push and PR to `main`. Tagged releases (`v*.*.*`) publish cross-platform `linux/amd64` and `linux/arm64` binaries plus the static web bundle and `SHA256SUMS.txt` via `.github/workflows/release.yml`.
 
 ## Privacy & ToS Safety Guarantee
 

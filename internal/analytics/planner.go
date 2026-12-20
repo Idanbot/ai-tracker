@@ -29,20 +29,20 @@ type PlanInput struct {
 
 // WeeklyPlan summarizes how many full 5h resets are needed vs. how many fit in active hours before weekly reset.
 type WeeklyPlan struct {
-	Has5hPlanner           bool    `json:"has_5h_planner"`
-	RemainingWeeklyPct     float64 `json:"remaining_weekly_pct"`
-	TargetRemainingPct     float64 `json:"target_remaining_pct"`
-	PctToBurn              float64 `json:"pct_to_burn"`
-	LearnedWeeklyPctPer5h  float64 `json:"learned_weekly_pct_per_5h"`
-	Confidence             float64 `json:"confidence"`
-	ConfidenceLabel        string  `json:"confidence_label"`
-	Exact5hBlocksNeeded    float64 `json:"exact_5h_blocks_needed"`
-	Full5hResetsNeeded     int     `json:"full_5h_resets_needed"`
-	Realistic5hBlocksFit   int     `json:"realistic_5h_blocks_fit"`
-	HoursUntilWeeklyReset  float64 `json:"hours_until_weekly_reset"`
-	UnderutilizationRisk   bool    `json:"underutilization_risk"`
-	StartClockNudge        bool    `json:"start_clock_nudge"`
-	StatusMessage          string  `json:"status_message"`
+	Has5hPlanner          bool    `json:"has_5h_planner"`
+	RemainingWeeklyPct    float64 `json:"remaining_weekly_pct"`
+	TargetRemainingPct    float64 `json:"target_remaining_pct"`
+	PctToBurn             float64 `json:"pct_to_burn"`
+	LearnedWeeklyPctPer5h float64 `json:"learned_weekly_pct_per_5h"`
+	Confidence            float64 `json:"confidence"`
+	ConfidenceLabel       string  `json:"confidence_label"`
+	Exact5hBlocksNeeded   float64 `json:"exact_5h_blocks_needed"`
+	Full5hResetsNeeded    int     `json:"full_5h_resets_needed"`
+	Realistic5hBlocksFit  int     `json:"realistic_5h_blocks_fit"`
+	HoursUntilWeeklyReset float64 `json:"hours_until_weekly_reset"`
+	UnderutilizationRisk  bool    `json:"underutilization_risk"`
+	StartClockNudge       bool    `json:"start_clock_nudge"`
+	StatusMessage         string  `json:"status_message"`
 }
 
 // EstimateWeeklyPlan computes the 5-hour reset plan to drive remaining weekly quota under TargetRemainingPct.

@@ -166,4 +166,38 @@ func TestStoreIdempotentUsageAndSnapshots(t *testing.T) {
 	if err != nil || localTok != 14500 {
 		t.Fatalf("expected 14500 local tokens, got %d err=%v", localTok, err)
 	}
+
+	// Subscription plans CRUD
+	created, err := s.CreateSubscriptionPlan(SubscriptionPlan{
+		Provider: "codex", PlanName: "Plus", MonthlyPriceUSD: 20, StartMonth: "2026-06", IsPresent: true, Note: "main",
+	})
+	if err != nil || created.ID == 0 {
+		t.Fatalf("create subscription plan failed: %+v err=%v", created, err)
+	}
+	created.MonthlyPriceUSD = 100
+	created.PlanName = "Pro"
+	if err := s.UpdateSubscriptionPlan(created); err != nil {
+		t.Fatal(err)
+	}
+	plans, err := s.ListSubscriptionPlans()
+	if err != nil || len(plans) != 1 || plans[0].PlanName != "Pro" || plans[0].MonthlyPriceUSD != 100 {
+		t.Fatalf("unexpected plans: %+v err=%v", plans, err)
+	}
+	if err := s.DeleteSubscriptionPlan(created.ID); err != nil {
+		t.Fatal(err)
+	}
+	plansAfter, _ := s.ListSubscriptionPlans()
+	if len(plansAfter) != 0 {
+		t.Fatalf("expected 0 plans after delete, got %d", len(plansAfter))
+	}
+
+	// Daily token series and quota snapshots since
+	pts, err := s.ListDailyTokenSeriesSince(now.Add(-24 * time.Hour))
+	if err != nil || len(pts) != 1 || pts[0].Total != 14500 {
+		t.Fatalf("unexpected daily token points: %+v err=%v", pts, err)
+	}
+	snapsSince, err := s.ListQuotaSnapshotsSince(now.Add(-24 * time.Hour))
+	if err != nil || len(snapsSince) != 1 {
+		t.Fatalf("unexpected snapshots since: %+v err=%v", snapsSince, err)
+	}
 }
