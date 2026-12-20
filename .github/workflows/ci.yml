@@ -75,9 +75,10 @@ jobs:
           fi
 
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v10
+        uses: golangci/golangci-lint-action@v10.0.0
         with:
           version: v2.16.0
+          args: ./cmd/... ./internal/...
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -96,7 +97,7 @@ jobs:
           yamllint -c .yamllint.yml .github/ config.example.yaml deploy/
 
       - name: Lint Dockerfile with hadolint
-        uses: hadolint/hadolint-action@v3
+        uses: hadolint/hadolint-action@v3.5.0
         with:
           dockerfile: deploy/Dockerfile.hub
           ignore: DL3008
