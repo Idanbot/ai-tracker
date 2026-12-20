@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Card from '$lib/components/ui/card/Card.svelte';
 	import Label from '$lib/components/ui/label/Label.svelte';
+	import Select from '$lib/components/ui/select/Select.svelte';
 	import { formatHours, formatTokens, simulateHoursLeft } from '$lib/format';
 	import {
 		effortsForModel,
@@ -104,41 +105,44 @@
 		<div class="mt-4 grid gap-3 md:grid-cols-12 md:items-end">
 			<div class="md:col-span-2">
 				<Label for="sim-provider-select">Provider</Label>
-				<select
+				<Select
 					id="sim-provider-select"
+					name="sim-provider"
 					bind:value={simProvider}
 					onchange={() => syncSelection()}
-					class="mt-1.5 min-h-9 w-full rounded-md border border-border bg-surface px-3 py-1.5 text-sm capitalize text-foreground"
+					class="mt-1.5 w-full text-sm capitalize"
 				>
 					{#each providerOptions as p (p)}
 						<option value={p}>{p}</option>
 					{/each}
-				</select>
+				</Select>
 			</div>
 			<div class="md:col-span-4">
 				<Label for="sim-model-select">Model</Label>
-				<select
+				<Select
 					id="sim-model-select"
+					name="sim-model"
 					bind:value={simModel}
 					onchange={() => syncSelection()}
-					class="mt-1.5 min-h-9 w-full rounded-md border border-border bg-surface px-3 py-1.5 text-sm text-foreground"
+					class="mt-1.5 w-full text-sm"
 				>
 					{#each modelOptions as opt (opt.key)}
 						<option value={opt.key}>{opt.model}</option>
 					{/each}
-				</select>
+				</Select>
 			</div>
 			<div class="md:col-span-2">
 				<Label for="sim-effort-select">Effort</Label>
-				<select
+				<Select
 					id="sim-effort-select"
+					name="sim-effort"
 					bind:value={simEffort}
-					class="mt-1.5 min-h-9 w-full rounded-md border border-border bg-surface px-3 py-1.5 text-sm text-foreground"
+					class="mt-1.5 w-full text-sm"
 				>
 					{#each effortOptions as eff (eff)}
 						<option value={eff}>{eff}</option>
 					{/each}
-				</select>
+				</Select>
 			</div>
 			<div class="rounded-lg border border-border bg-surface p-3 md:col-span-2">
 				<div class="text-[11px] text-muted-foreground">Left in 5h</div>

@@ -52,7 +52,7 @@
 	);
 </script>
 
-<header class="sticky top-0 z-30 border-b border-border bg-header backdrop-blur-md">
+<header class="sticky top-0 z-30 border-b border-border bg-header backdrop-blur-xl">
 	<div
 		class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6"
 	>
@@ -105,7 +105,7 @@
 			</div>
 
 			<div
-				class="flex items-center gap-1 rounded-md border border-border bg-card p-1"
+				class="flex items-center gap-0.5 rounded-full border border-border bg-surface p-1 shadow-xs"
 				role="group"
 				aria-label="Time range"
 			>
@@ -114,9 +114,9 @@
 						type="button"
 						aria-pressed={rangeDays === r}
 						onclick={() => onSelectRange(r)}
-						class={`min-h-7 cursor-pointer rounded px-2.5 text-xs font-medium transition-colors ${
+						class={`min-h-7 cursor-pointer rounded-full px-3 text-xs font-medium transition-[background-color,color,transform] duration-150 active:scale-[0.96] ${
 							rangeDays === r
-								? 'bg-primary text-primary-foreground'
+								? 'bg-primary text-primary-foreground shadow-xs'
 								: 'text-muted-foreground hover:text-foreground'
 						}`}
 					>

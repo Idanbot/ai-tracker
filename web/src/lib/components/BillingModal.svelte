@@ -4,6 +4,7 @@
 	import Button from '$lib/components/ui/button/Button.svelte';
 	import Input from '$lib/components/ui/input/Input.svelte';
 	import Label from '$lib/components/ui/label/Label.svelte';
+	import Select from '$lib/components/ui/select/Select.svelte';
 	import Switch from '$lib/components/ui/switch/Switch.svelte';
 	import { formatUSD } from '$lib/format';
 	import type { BillingSummary, SubscriptionPlan } from '$lib/types';
@@ -103,16 +104,17 @@
 			<div class="grid gap-3 sm:grid-cols-3">
 				<div>
 					<Label for="bp-provider">Provider</Label>
-					<select
+					<Select
 						id="bp-provider"
+						name="bp-provider"
 						bind:value={provider}
-						class="mt-1 min-h-9 w-full rounded-md border border-border bg-card px-2.5 text-xs text-foreground"
+						class="mt-1 w-full bg-card text-xs"
 					>
 						<option value="codex">codex</option>
 						<option value="antigravity">antigravity</option>
 						<option value="opencode">opencode</option>
 						<option value="claude">claude</option>
-					</select>
+					</Select>
 				</div>
 				<div>
 					<Label for="bp-plan">Plan name</Label>

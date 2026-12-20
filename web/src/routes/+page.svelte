@@ -23,6 +23,7 @@
 		DashboardPayload,
 		RangeID,
 		RuntimeSettings,
+		StaticChartsPayload,
 		SubscriptionPlan,
 		TabID,
 		TimeseriesPayload
@@ -30,8 +31,11 @@
 
 	type ChartsProps = {
 		data: TimeseriesPayload | null;
+		staticData: StaticChartsPayload | null;
 		loading: boolean;
+		staticLoading: boolean;
 		models: DashboardPayload['models'];
+		roi: DashboardPayload['roi'];
 		rangeDays: RangeID;
 	};
 
@@ -41,7 +45,9 @@
 	let rangeDays = $state<RangeID>('30d');
 	let dashboard = $state<DashboardPayload | null>(null);
 	let timeseries = $state<TimeseriesPayload | null>(null);
+	let staticCharts = $state<StaticChartsPayload | null>(null);
 	let tsLoading = $state<boolean>(false);
+	let staticLoading = $state<boolean>(false);
 	let ChartsComponent = $state<Component<ChartsProps> | null>(null);
 	let chartAnchor = $state<HTMLDivElement | null>(null);
 	let settings = $state<RuntimeSettings | null>(null);
@@ -54,6 +60,13 @@
 	let nowMs = $state<number>(Date.now());
 	let savingSettings = $state<boolean>(false);
 	let pollingProvider = $state<string>('');
+
+	// Request ordering & cancellation to eliminate race conditions on rapid range switches.
+	let dashReqId = 0;
+	let tsReqId = 0;
+	let staticReqId = 0;
+	let dashAbort: AbortController | null = null;
+	let tsAbort: AbortController | null = null;
 
 	// Pricing row creation state
 	let newPriceProvider = $state<string>('opencode');
@@ -95,40 +108,87 @@
 		}, 5000);
 	}
 
-	async function loadDashboard() {
+	function isAbortError(err: unknown): boolean {
+		return err instanceof DOMException && err.name === 'AbortError';
+	}
+
+	async function ensureChartsComponent() {
+		if (!ChartsComponent) {
+			const mod = await import('$lib/components/ChartsSection.svelte');
+			ChartsComponent = mod.default;
+		}
+	}
+
+	async function loadDashboard(targetRange: RangeID = rangeDays) {
+		const reqId = ++dashReqId;
+		dashAbort?.abort();
+		const controller = new AbortController();
+		dashAbort = controller;
 		syncing = true;
 		try {
-			const data = await api.dashboard(rangeDays);
+			const data = await api.dashboard(targetRange, controller.signal);
+			if (reqId !== dashReqId) return;
 			dashboard = data;
 			connected = true;
 			lastSyncedAt = new Date().toISOString();
 		} catch (e) {
+			if (isAbortError(e) || reqId !== dashReqId) return;
 			connected = false;
 			flash(`Failed to load dashboard: ${e instanceof Error ? e.message : String(e)}`, true);
 		} finally {
-			syncing = false;
-			loading = false;
+			if (reqId === dashReqId) {
+				syncing = false;
+				loading = false;
+			}
 		}
 	}
 
-	async function loadTimeseries() {
+	async function loadTimeseries(targetRange: RangeID = rangeDays) {
+		const reqId = ++tsReqId;
+		tsAbort?.abort();
+		const controller = new AbortController();
+		tsAbort = controller;
 		tsLoading = true;
 		try {
-			if (!ChartsComponent) {
-				const mod = await import('$lib/components/ChartsSection.svelte');
-				ChartsComponent = mod.default;
-			}
-			timeseries = await api.timeseries(rangeDays);
-		} catch {
+			await ensureChartsComponent();
+			const res = await api.timeseries(targetRange, { skipStatic: true, signal: controller.signal });
+			if (reqId !== tsReqId) return;
+			timeseries = res;
+		} catch (e) {
+			if (isAbortError(e) || reqId !== tsReqId) return;
 			// Leave previous series visible; dashboard cards stay usable.
 		} finally {
-			tsLoading = false;
+			if (reqId === tsReqId) tsLoading = false;
 		}
+	}
+
+	async function loadStaticCharts() {
+		const reqId = ++staticReqId;
+		staticLoading = true;
+		try {
+			await ensureChartsComponent();
+			const res = await api.staticCharts();
+			if (reqId !== staticReqId) return;
+			staticCharts = res;
+		} catch {
+			// Keep previous static snapshots visible.
+		} finally {
+			if (reqId === staticReqId) staticLoading = false;
+		}
+	}
+
+	function normalizeSettings(rs: RuntimeSettings): RuntimeSettings {
+		for (const key of Object.keys(rs.providers)) {
+			if (rs.providers[key].poll_interval_minutes === undefined) {
+				rs.providers[key].poll_interval_minutes = 0;
+			}
+		}
+		return rs;
 	}
 
 	async function loadSettings() {
 		try {
-			settings = await api.getSettings();
+			settings = normalizeSettings(await api.getSettings());
 		} catch (e) {
 			flash(`Failed to load settings: ${e instanceof Error ? e.message : String(e)}`, true);
 		}
@@ -136,8 +196,9 @@
 
 	async function refreshAll() {
 		await Promise.all([
-			loadDashboard(),
-			loadTimeseries(),
+			loadDashboard(rangeDays),
+			loadTimeseries(rangeDays),
+			loadStaticCharts(),
 			activeTab === 'settings' ? loadSettings() : Promise.resolve()
 		]);
 	}
@@ -149,16 +210,18 @@
 		if (tab === 'settings' && !settings) {
 			void loadSettings();
 		}
-		if ((tab === 'overview' || tab === 'models') && !timeseries && !tsLoading) {
-			void loadTimeseries();
+		if (tab === 'overview' || tab === 'models') {
+			if (!timeseries && !tsLoading) void loadTimeseries(rangeDays);
+			if (!staticCharts && !staticLoading) void loadStaticCharts();
 		}
 	}
 
 	function selectRange(next: RangeID) {
-		runViewTransition(() => {
-			rangeDays = next;
-		});
-		void Promise.all([loadDashboard(), loadTimeseries()]);
+		if (next === rangeDays && !syncing) return;
+		// Update synchronously BEFORE firing requests so stale clicks/view transitions never lag behind.
+		rangeDays = next;
+		void loadDashboard(next);
+		void loadTimeseries(next);
 	}
 
 	function healthFor(provider: string) {
@@ -198,7 +261,7 @@
 		try {
 			await api.pollProvider(provider);
 			flash(`Polled ${provider} successfully.`);
-			await Promise.all([loadDashboard(), loadTimeseries()]);
+			await Promise.all([loadDashboard(rangeDays), loadTimeseries(rangeDays), loadStaticCharts()]);
 		} catch (e) {
 			flash(`Poll failed for ${provider}: ${e instanceof Error ? e.message : String(e)}`, true);
 		} finally {
@@ -211,7 +274,7 @@
 		try {
 			await api.retryAuth(provider);
 			flash(`Auth circuit breaker cleared for ${provider}.`);
-			await loadDashboard();
+			await loadDashboard(rangeDays);
 		} catch (e) {
 			flash(`Auth retry failed for ${provider}: ${e instanceof Error ? e.message : String(e)}`, true);
 		} finally {
@@ -241,7 +304,7 @@
 			await api.calibrate(payload);
 			calDialog?.close();
 			flash(`Calibrated ${calProvider} (${calBucket}).`);
-			await Promise.all([loadDashboard(), loadTimeseries()]);
+			await Promise.all([loadDashboard(rangeDays), loadTimeseries(rangeDays), loadStaticCharts()]);
 		} catch (e) {
 			flash(`Calibration failed: ${e instanceof Error ? e.message : String(e)}`, true);
 		} finally {
@@ -254,9 +317,9 @@
 		if (!settings) return;
 		savingSettings = true;
 		try {
-			settings = await api.saveSettings(settings);
-			flash('Settings saved and persisted.');
-			await loadDashboard();
+			settings = normalizeSettings(await api.saveSettings(settings));
+			flash('Settings saved and poll schedule updated.');
+			await loadDashboard(rangeDays);
 		} catch (e) {
 			flash(`Failed to save settings: ${e instanceof Error ? e.message : String(e)}`, true);
 		} finally {
@@ -337,7 +400,7 @@
 		try {
 			const body = await api.testAlert();
 			flash(`Test alert status: ${body.status ?? 'ok'}.`);
-			await loadDashboard();
+			await loadDashboard(rangeDays);
 		} catch (e) {
 			flash(`Test alert error: ${e instanceof Error ? e.message : String(e)}`, true);
 		}
@@ -351,6 +414,7 @@
 				dashboard.billing_summary = res.summary;
 			}
 			flash(`Saved ${plan.provider} (${plan.plan_name}) period.`);
+			await Promise.all([loadDashboard(rangeDays), loadStaticCharts()]);
 		} catch (e) {
 			flash(`Failed to add plan: ${e instanceof Error ? e.message : String(e)}`, true);
 		}
@@ -370,6 +434,7 @@
 				dashboard.billing_summary = res.summary;
 			}
 			flash(`Updated ${plan.provider} (${plan.plan_name}) status.`);
+			await Promise.all([loadDashboard(rangeDays), loadStaticCharts()]);
 		} catch (e) {
 			flash(`Failed to update plan: ${e instanceof Error ? e.message : String(e)}`, true);
 		}
@@ -383,6 +448,7 @@
 				dashboard.billing_summary = res.summary;
 			}
 			flash('Deleted subscription period.');
+			await Promise.all([loadDashboard(rangeDays), loadStaticCharts()]);
 		} catch (e) {
 			flash(`Failed to delete plan: ${e instanceof Error ? e.message : String(e)}`, true);
 		}
@@ -390,13 +456,14 @@
 
 	onMount(() => {
 		const cleanupTheme = themeState.init();
-		void loadDashboard();
-		// Load LayerChart lazily when scrolled near or during idle so initial mobile hydration stays fast.
+		void loadDashboard(rangeDays);
+		// Load LayerChart + static charts lazily when scrolled near or during idle so mobile LCP stays fast.
 		let startedCharts = false;
 		const startCharts = () => {
 			if (startedCharts) return;
 			startedCharts = true;
-			void loadTimeseries();
+			void loadTimeseries(rangeDays);
+			void loadStaticCharts();
 		};
 		let observer: IntersectionObserver | null = null;
 		if (chartAnchor && 'IntersectionObserver' in window) {
@@ -419,11 +486,13 @@
 			nowMs = Date.now();
 		}, 1000);
 		const poll = window.setInterval(() => {
-			void loadDashboard();
+			void loadDashboard(rangeDays);
 		}, 60_000);
 		return () => {
 			cleanupTheme();
 			observer?.disconnect();
+			dashAbort?.abort();
+			tsAbort?.abort();
 			window.clearTimeout(chartTimer);
 			window.clearInterval(tick);
 			window.clearInterval(poll);
@@ -454,7 +523,7 @@
 			<div
 				role="status"
 				aria-live="polite"
-				class="semantic-success flex items-center gap-2 rounded-lg border px-4 py-2.5 text-sm"
+				class="semantic-success flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm"
 			>
 				<CheckCircle2 class="h-4 w-4 shrink-0" aria-hidden="true" />
 				{statusNotice}
@@ -463,7 +532,7 @@
 		{#if errorNotice}
 			<div
 				role="alert"
-				class="semantic-danger flex items-center gap-2 rounded-lg border px-4 py-2.5 text-sm"
+				class="semantic-danger flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm"
 			>
 				<AlertTriangle class="h-4 w-4 shrink-0" aria-hidden="true" />
 				{errorNotice}
@@ -535,8 +604,11 @@
 				{#if ChartsComponent}
 					<ChartsComponent
 						data={timeseries}
+						staticData={staticCharts}
 						loading={tsLoading}
+						{staticLoading}
 						models={dashboard?.models ?? []}
+						roi={dashboard?.roi ?? []}
 						{rangeDays}
 					/>
 				{:else}
@@ -555,6 +627,7 @@
 				roi={dashboard?.roi ?? []}
 				accountHistory={dashboard?.account_history ?? []}
 				billingSummary={dashboard?.billing_summary}
+				staticData={staticCharts}
 				onManageBilling={() => billingDialog?.showModal()}
 			/>
 		{/if}

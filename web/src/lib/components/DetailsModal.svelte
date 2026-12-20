@@ -3,6 +3,7 @@
 	import Badge from '$lib/components/ui/badge/Badge.svelte';
 	import Button from '$lib/components/ui/button/Button.svelte';
 	import Label from '$lib/components/ui/label/Label.svelte';
+	import Select from '$lib/components/ui/select/Select.svelte';
 	import type { ActivityLog, AlertRecord } from '$lib/types';
 
 	interface Props {
@@ -114,25 +115,27 @@
 			<div class="flex flex-wrap items-end gap-3">
 				<div>
 					<Label for="modal-log-level">Severity</Label>
-					<select
+					<Select
 						id="modal-log-level"
+						name="modal-log-level"
 						bind:value={levelFilter}
 						onchange={onReload}
-						class="mt-1 min-h-9 rounded-md border border-border bg-surface px-3 text-xs text-foreground"
+						class="mt-1 w-32 text-xs"
 					>
 						<option value="all">All levels</option>
 						<option value="error">Errors</option>
 						<option value="warn">Warnings</option>
 						<option value="info">Info</option>
-					</select>
+					</Select>
 				</div>
 				<div>
 					<Label for="modal-log-provider">Provider</Label>
-					<select
+					<Select
 						id="modal-log-provider"
+						name="modal-log-provider"
 						bind:value={providerFilter}
 						onchange={onReload}
-						class="mt-1 min-h-9 rounded-md border border-border bg-surface px-3 text-xs text-foreground"
+						class="mt-1 w-36 text-xs"
 					>
 						<option value="all">All providers</option>
 						<option value="codex">codex</option>
@@ -140,7 +143,7 @@
 						<option value="opencode">opencode</option>
 						<option value="claude">claude</option>
 						<option value="system">system</option>
-					</select>
+					</Select>
 				</div>
 				<Button variant="secondary" size="sm" onclick={onReload}>
 					<RefreshCw class={`h-3.5 w-3.5 ${loading ? 'spin-sync' : ''}`} aria-hidden="true" />

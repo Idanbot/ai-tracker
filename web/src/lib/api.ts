@@ -4,6 +4,7 @@ import type {
 	DashboardPayload,
 	RangeID,
 	RuntimeSettings,
+	StaticChartsPayload,
 	SubscriptionPlan,
 	TimeseriesPayload
 } from './types';
@@ -18,8 +19,17 @@ async function fetchJSON<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-	dashboard: (range: RangeID) => fetchJSON<DashboardPayload>(`/api/v1/dashboard?range=${range}`),
-	timeseries: (range: RangeID) => fetchJSON<TimeseriesPayload>(`/api/v1/timeseries?range=${range}`),
+	dashboard: (range: RangeID, signal?: AbortSignal) =>
+		fetchJSON<DashboardPayload>(`/api/v1/dashboard?range=${range}`, { signal }),
+	timeseries: (range: RangeID, opts?: { skipStatic?: boolean; signal?: AbortSignal }) => {
+		const params = new URLSearchParams({ range });
+		if (opts?.skipStatic) params.set('skip_static', '1');
+		return fetchJSON<TimeseriesPayload>(`/api/v1/timeseries?${params.toString()}`, {
+			signal: opts?.signal
+		});
+	},
+	staticCharts: (signal?: AbortSignal) =>
+		fetchJSON<StaticChartsPayload>('/api/v1/static-charts', { signal }),
 	logs: (level: string, provider: string, limit = 100) => {
 		const params = new URLSearchParams({ limit: String(limit), level, provider });
 		return fetchJSON<{ logs: ActivityLog[] }>(`/api/v1/logs?${params.toString()}`);

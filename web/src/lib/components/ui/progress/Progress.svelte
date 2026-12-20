@@ -6,15 +6,18 @@
 		value: number;
 		official?: number;
 		label: string;
+		active?: boolean;
+		limitHit?: boolean;
 		class?: string;
 	}
 
-	let { value, official, label, class: className = '' }: Props = $props();
+	let { value, official, label, active = false, limitHit = false, class: className = '' }: Props = $props();
 
 	const est = $derived(clampPercent(value));
 	const off = $derived(official !== undefined ? clampPercent(official) : est);
+	const isHit = $derived(limitHit || est >= 99.5);
 	const fillStyle = $derived(
-		est >= 90
+		isHit || est >= 90
 			? 'var(--destructive)'
 			: est >= 75
 				? 'var(--chart-reasoning)'
@@ -32,7 +35,10 @@
 	style="background-color: var(--track-bg);"
 >
 	<div
-		class="h-full rounded-full transition-[width] duration-300"
+		class={cn(
+			'relative h-full rounded-full transition-[width] duration-300',
+			isHit ? 'progress-limit-hit' : active ? 'progress-active-sheen' : ''
+		)}
 		style={`width: ${est}%; background-color: ${fillStyle};`}
 	></div>
 	{#if official !== undefined && off > 0 && Math.abs(est - off) >= 1}

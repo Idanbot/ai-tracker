@@ -1,10 +1,16 @@
 <script lang="ts">
-	import { RefreshCw, ShieldAlert, SlidersHorizontal } from '@lucide/svelte';
+	import { Flame, OctagonAlert, RefreshCw, ShieldAlert, SlidersHorizontal } from '@lucide/svelte';
 	import Badge from '$lib/components/ui/badge/Badge.svelte';
 	import Button from '$lib/components/ui/button/Button.svelte';
 	import Card from '$lib/components/ui/card/Card.svelte';
 	import Progress from '$lib/components/ui/progress/Progress.svelte';
-	import { clampPercent, formatCountdown, formatPct, sourceLabel } from '$lib/format';
+	import {
+		clampPercent,
+		formatCountdown,
+		formatPct,
+		formatTokens,
+		sourceLabel
+	} from '$lib/format';
 	import type { BucketView, ConnectedClient, ProviderHealth } from '$lib/types';
 
 	interface Props {
@@ -37,25 +43,62 @@
 		onOpenLogs
 	}: Props = $props();
 
-	// Compact radial gauge representing the primary bottleneck window (weekly if present, else 5h).
-	const ringPct = $derived(
-		clampPercent(b.has_weekly_window ? b.estimated_weekly_pct : b.estimated_5h_pct)
+	const isLimitHit = $derived(
+		Boolean(b.limit_hit) ||
+			(b.has_monthly_window && b.used_monthly_pct >= 99.5) ||
+			(b.has_weekly_window && b.estimated_weekly_pct >= 99.5) ||
+			(b.has_5h_window && b.estimated_5h_pct >= 99.5)
 	);
-	const ringLabel = $derived(b.has_weekly_window ? 'WK' : '5H');
+	const isActive5m = $derived(Boolean(b.active_last_5m));
+	const limitResetAt = $derived(
+		b.limit_hit_window === 'monthly'
+			? b.reset_monthly_at
+			: b.limit_hit_window === 'weekly'
+				? b.reset_weekly_at
+				: b.reset_5h_at
+	);
+	const activeTooltip = $derived(
+		`${b.recent_events_5m ?? 0} event(s) · ${formatTokens(b.recent_tokens_5m ?? 0)} tok in last 5m${b.active_model ? ` · ${b.active_model}` : ''}`
+	);
+
+	// Compact radial gauge representing the primary bottleneck window (or hit window).
+	const ringPct = $derived(
+		clampPercent(
+			b.limit_hit_window === '5h'
+				? b.estimated_5h_pct
+				: b.has_weekly_window
+					? b.estimated_weekly_pct
+					: b.estimated_5h_pct
+		)
+	);
+	const ringLabel = $derived(
+		b.limit_hit_window === '5h' ? '5H' : b.has_weekly_window ? 'WK' : '5H'
+	);
 	const ringRadius = 18;
 	const ringCirc = 2 * Math.PI * ringRadius;
 	const ringOffset = $derived(ringCirc * (1 - ringPct / 100));
 	const ringColor = $derived(
-		ringPct >= 90 ? 'var(--destructive)' : ringPct >= 75 ? 'var(--chart-reasoning)' : 'var(--primary)'
+		isLimitHit || ringPct >= 90
+			? 'var(--destructive)'
+			: ringPct >= 75
+				? 'var(--chart-reasoning)'
+				: 'var(--primary)'
 	);
 </script>
 
-<Card class="flex min-h-[20.5rem] flex-col justify-between gap-4 p-5 transition-colors">
+<Card
+	class={`flex min-h-[20.5rem] flex-col justify-between gap-4 p-5 ${isLimitHit ? 'card-limit-hit' : ''}`}
+>
 	<div class="space-y-4">
 		<div class="flex flex-wrap items-start justify-between gap-3">
 			<div class="flex items-start gap-3">
 				<div class="relative h-12 w-12 shrink-0" aria-hidden="true">
-					<svg viewBox="0 0 44 44" class="h-12 w-12 -rotate-90">
+					{#if isLimitHit}
+						<span class="gauge-limit-pulse"></span>
+					{:else if isActive5m}
+						<span class="gauge-active-orbit"></span>
+					{/if}
+					<svg viewBox="0 0 44 44" class="relative h-12 w-12 -rotate-90">
 						<circle
 							cx="22"
 							cy="22"
@@ -124,6 +167,23 @@
 
 					<div class="mt-1.5 flex flex-wrap items-center gap-1.5">
 						<Badge variant="info">{sourceLabel(b.source)}</Badge>
+						{#if isLimitHit}
+							<span
+								class="semantic-danger inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tracking-wide"
+							>
+								<OctagonAlert class="h-3 w-3 shrink-0" aria-hidden="true" />
+								LIMIT HIT ({b.limit_hit_window || ringLabel}){#if limitResetAt} · {formatCountdown(limitResetAt, nowMs)}{/if}
+							</span>
+						{/if}
+						{#if isActive5m && !isLimitHit}
+							<span
+								title={activeTooltip}
+								class="semantic-warning inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
+							>
+								<Flame class="h-3 w-3 shrink-0" aria-hidden="true" />
+								Working · 5m
+							</span>
+						{/if}
 						{#if b.external_weekly_pct > 0 || b.external_5h_pct > 0}
 							<Badge variant="warning">
 								External: {formatPct(Math.max(b.external_weekly_pct, b.external_5h_pct))} untracked
@@ -134,7 +194,7 @@
 								Update {health.installed_cli_version} → {health.latest_cli_version}
 							</Badge>
 						{/if}
-						{#if b.planner.underutilization_risk}
+						{#if b.planner.underutilization_risk && !isLimitHit}
 							<Badge variant="warning">Underuse risk</Badge>
 						{/if}
 						{#if (b.reset_credits_count ?? 0) > 0}
@@ -221,11 +281,13 @@
 				<Progress
 					value={b.estimated_5h_pct}
 					official={b.used_5h_pct}
+					active={isActive5m}
+					limitHit={b.estimated_5h_pct >= 99.5}
 					label={`${b.display_name} ${b.bucket_group} 5-hour quota used`}
 				/>
 			</div>
 		{:else}
-			<div class="rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground">
+			<div class="rounded-lg border border-border bg-muted px-3 py-2 text-xs text-muted-foreground">
 				No 5-hour cap detected on this plan — weekly limit only.
 			</div>
 		{/if}
@@ -243,6 +305,8 @@
 				<Progress
 					value={b.estimated_weekly_pct}
 					official={b.used_weekly_pct}
+					active={isActive5m}
+					limitHit={b.estimated_weekly_pct >= 99.5}
 					label={`${b.display_name} ${b.bucket_group} weekly quota used`}
 				/>
 			</div>
@@ -259,13 +323,15 @@
 				</div>
 				<Progress
 					value={b.used_monthly_pct}
+					active={isActive5m}
+					limitHit={b.used_monthly_pct >= 99.5}
 					label={`${b.display_name} ${b.bucket_group} monthly quota used`}
 				/>
 			</div>
 		{/if}
 	</div>
 
-	<div class="rounded-lg border border-border bg-surface p-3 text-xs">
+	<div class="rounded-xl border border-border bg-surface p-3 text-xs">
 		{#if b.planner.has_5h_planner}
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<span class="font-medium text-foreground">

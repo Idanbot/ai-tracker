@@ -5,9 +5,6 @@
 	let { class: className = '', children, ...rest }: HTMLAttributes<HTMLDivElement> = $props();
 </script>
 
-<div
-	class={cn('rounded-xl border border-border bg-card text-card-foreground shadow-sm', className)}
-	{...rest}
->
+<div class={cn('modern-card rounded-2xl border border-border bg-card text-card-foreground', className)} {...rest}>
 	{@render children?.()}
 </div>

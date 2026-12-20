@@ -17,9 +17,9 @@
 	}: Props = $props();
 
 	const variants: Record<NonNullable<Props['variant']>, string> = {
-		default: 'bg-primary text-primary-foreground hover:opacity-90',
+		default: 'bg-primary text-primary-foreground shadow-sm hover:opacity-92',
 		secondary: 'bg-secondary text-secondary-foreground border border-border hover:bg-muted',
-		outline: 'bg-transparent text-foreground border border-border hover:bg-muted',
+		outline: 'bg-card text-foreground border border-border hover:bg-muted hover:border-ring/40',
 		destructive: 'semantic-danger border hover:opacity-90',
 		ghost: 'bg-transparent text-muted-foreground hover:text-foreground hover:bg-muted'
 	};
@@ -34,7 +34,7 @@
 <button
 	{type}
 	class={cn(
-		'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+		'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg font-medium transition-[background-color,border-color,color,transform,opacity] duration-150 ease-out active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50',
 		variants[variant],
 		sizes[size],
 		className

@@ -23,6 +23,7 @@
 
 :root {
 	color-scheme: light dark;
+	interpolate-size: allow-keywords;
 
 	&:has(> head > meta[name='color-scheme'][content='dark']) {
 		color-scheme: dark;
@@ -31,27 +32,31 @@
 		color-scheme: light;
 	}
 
-	--background: light-dark(#f8fafc, #09090b);
+	--background: light-dark(#f4f6fa, #09090c);
 	--foreground: light-dark(#0f172a, #fafafa);
-	--header-bg: light-dark(rgba(255, 255, 255, 0.92), rgba(13, 13, 17, 0.92));
-	--card: light-dark(#ffffff, #121216);
+	--header-bg: light-dark(rgba(255, 255, 255, 0.82), rgba(12, 12, 16, 0.82));
+	--card: light-dark(#ffffff, #111116);
 	--card-foreground: light-dark(#0f172a, #fafafa);
-	--surface-subtle: light-dark(#f1f5f9, #0e0e13);
-	--surface-elevated: light-dark(#e2e8f0, #18181f);
-	--surface-hover: light-dark(#f1f5f9, #17171f);
-	--muted: light-dark(#f1f5f9, #1e1e24);
-	--muted-foreground: light-dark(#475569, #b4b4bd);
-	--border: light-dark(#cbd5e1, #2c2c35);
+	--card-highlight: light-dark(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.045));
+	--card-shadow: light-dark(0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px -12px rgba(0, 0, 0, 0.7));
+	--card-shadow-hover: light-dark(0 10px 26px -14px rgba(15, 23, 42, 0.14), 0 12px 30px -14px rgba(0, 0, 0, 0.85));
+	--surface-subtle: light-dark(#f1f5f9, #0d0d12);
+	--surface-elevated: light-dark(#e2e8f0, #181820);
+	--surface-hover: light-dark(#eef2f7, #171720);
+	--muted: light-dark(#f1f5f9, #1d1d25);
+	--muted-foreground: light-dark(#475569, #b4b4c0);
+	--border: light-dark(#d4dce7, #272732);
+	--border-strong: light-dark(#94a3b8, #3b3b4c);
 	--primary: light-dark(#0369a1, #38bdf8);
 	--primary-hover: light-dark(#075985, #7dd3fc);
 	--primary-foreground: light-dark(#ffffff, #09090b);
-	--secondary: light-dark(#f1f5f9, #22222a);
-	--secondary-hover: light-dark(#e2e8f0, #2c2c36);
+	--secondary: light-dark(#f1f5f9, #1f1f28);
+	--secondary-hover: light-dark(#e2e8f0, #2a2a36);
 	--secondary-foreground: light-dark(#0f172a, #f4f4f5);
 	--destructive: light-dark(#dc2626, #f87171);
 	--destructive-foreground: light-dark(#ffffff, #09090b);
 	--ring: light-dark(#0284c7, #38bdf8);
-	--track-bg: light-dark(#e2e8f0, #24242c);
+	--track-bg: light-dark(#e2e8f0, #23232d);
 	--accent-text: light-dark(#0369a1, #7dd3fc);
 
 	/* Semantic status tones (WCAG AA in both light and dark modes) */
@@ -68,6 +73,12 @@
 	--danger-fg: light-dark(#991b1b, #fca5a5);
 	--danger-border: light-dark(#fca5a5, #b91c1c);
 
+	/* Tier badge tones */
+	--tier-bronze: light-dark(#b45309, #fbbf24);
+	--tier-silver: light-dark(#475569, #cbd5e1);
+	--tier-gold: light-dark(#a16207, #fde047);
+	--tier-platinum: light-dark(#0369a1, #7dd3fc);
+
 	/* Chart palette */
 	--chart-input: light-dark(#0284c7, #38bdf8);
 	--chart-cached: light-dark(#0d9488, #2dd4bf);
@@ -79,14 +90,15 @@
 	--chart-grid: light-dark(rgba(148, 163, 184, 0.35), rgba(148, 163, 184, 0.16));
 
 	/* Heatmap ramp */
-	--heat-0: light-dark(#e2e8f0, #1c1c23);
+	--heat-0: light-dark(#e2e8f0, #1b1b24);
 	--heat-1: light-dark(#bae6fd, #0c4a6e);
 	--heat-2: light-dark(#7dd3fc, #0369a1);
 	--heat-3: light-dark(#0284c7, #0ea5e9);
 	--heat-4: light-dark(#075985, #7dd3fc);
 
-	/* Modal backdrop */
+	/* Overlay & backdrop */
 	--backdrop: light-dark(rgba(15, 23, 42, 0.45), rgba(0, 0, 0, 0.72));
+	--picker-shadow: light-dark(0 16px 38px -12px rgba(15, 23, 42, 0.22), 0 18px 42px -12px rgba(0, 0, 0, 0.85));
 }
 
 html,
@@ -102,7 +114,7 @@ h1,
 h2,
 h3,
 h4 {
-	letter-spacing: -0.02em;
+	letter-spacing: -0.022em;
 }
 
 .tabular-nums {
@@ -132,9 +144,146 @@ h4 {
 	outline-offset: 2px;
 }
 
+/* Modern 2026 card surface */
+.modern-card {
+	box-shadow:
+		inset 0 1px 0 var(--card-highlight),
+		var(--card-shadow);
+	transition:
+		border-color 180ms ease-out,
+		box-shadow 200ms ease-out;
+}
+
+.modern-card:hover {
+	border-color: color-mix(in srgb, var(--border-strong) 70%, var(--border));
+	box-shadow:
+		inset 0 1px 0 var(--card-highlight),
+		var(--card-shadow-hover);
+}
+
+/* Modern dialog entry animation */
+dialog {
+	opacity: 1;
+	transform: translateY(0) scale(1);
+	transition:
+		display 200ms,
+		overlay 200ms,
+		opacity 180ms ease-out,
+		transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+	transition-behavior: allow-discrete;
+}
+
+dialog:not([open]) {
+	opacity: 0;
+	transform: translateY(8px) scale(0.98);
+}
+
+@starting-style {
+	dialog[open] {
+		opacity: 0;
+		transform: translateY(10px) scale(0.97);
+	}
+}
+
 dialog::backdrop {
 	background-color: var(--backdrop);
-	backdrop-filter: blur(2px);
+	backdrop-filter: blur(4px);
+}
+
+/* Customizable <select> following modern-web-guidance (graceful native fallback in Firefox) */
+.modern-select,
+.modern-select::picker(select) {
+	appearance: base-select;
+}
+
+.modern-select {
+	display: inline-flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	min-height: 2.25rem;
+	border-radius: 0.5rem;
+	border: 1px solid var(--border);
+	background-color: var(--surface-subtle);
+	color: var(--foreground);
+	padding: 0.375rem 0.625rem;
+	font-size: 0.8125rem;
+	line-height: 1.25rem;
+	cursor: pointer;
+	transition:
+		border-color 150ms ease-out,
+		background-color 150ms ease-out;
+}
+
+.modern-select:hover {
+	border-color: var(--border-strong);
+	background-color: var(--card);
+}
+
+.modern-select::picker-icon {
+	color: var(--muted-foreground);
+	transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.modern-select:open::picker-icon {
+	transform: rotate(180deg);
+}
+
+.modern-select::picker(select) {
+	background-color: var(--card);
+	color: var(--card-foreground);
+	border: 1px solid var(--border);
+	border-radius: 0.75rem;
+	box-shadow: var(--picker-shadow);
+	padding: 0.35rem;
+	margin-top: 0.3rem;
+	max-height: 18rem;
+	overflow-y: auto;
+	opacity: 0;
+	transform: translateY(-4px) scale(0.98);
+	transition:
+		display 180ms,
+		overlay 180ms,
+		opacity 160ms ease-out,
+		transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+	transition-behavior: allow-discrete;
+}
+
+.modern-select:open::picker(select) {
+	opacity: 1;
+	transform: translateY(0) scale(1);
+}
+
+@starting-style {
+	.modern-select:open::picker(select) {
+		opacity: 0;
+		transform: translateY(-4px) scale(0.98);
+	}
+}
+
+.modern-select option {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	border-radius: 0.5rem;
+	padding: 0.45rem 0.65rem;
+	color: var(--foreground);
+	cursor: pointer;
+	transition: background-color 120ms ease-out;
+}
+
+.modern-select option:hover {
+	background-color: var(--surface-hover);
+}
+
+.modern-select option:checked {
+	font-weight: 600;
+	background-color: var(--info-bg);
+	color: var(--info-fg);
+}
+
+.modern-select option::checkmark {
+	color: var(--primary);
 }
 
 .semantic-info {
@@ -189,6 +338,8 @@ dialog::backdrop {
 	background-color: var(--surface-hover);
 }
 
+/* --- Animations (strictly GPU-composited transform/opacity) --- */
+
 @keyframes live-pulse {
 	0% {
 		transform: scale(1);
@@ -219,6 +370,25 @@ dialog::backdrop {
 	}
 	100% {
 		transform: translateX(220%);
+	}
+}
+
+@keyframes aura-breathe {
+	0%,
+	100% {
+		opacity: 0.35;
+	}
+	50% {
+		opacity: 0.9;
+	}
+}
+
+@keyframes bar-stripe-shift {
+	from {
+		transform: translateX(-24px);
+	}
+	to {
+		transform: translateX(0);
 	}
 }
 
@@ -264,6 +434,91 @@ dialog::backdrop {
 	will-change: transform;
 }
 
+/* Active last-5m spinning "tire/burner" ring around radial quota gauge */
+.gauge-active-orbit {
+	position: absolute;
+	inset: -3px;
+	border-radius: 9999px;
+	background: conic-gradient(
+		from 0deg,
+		transparent 0deg,
+		var(--chart-reasoning) 90deg,
+		var(--primary) 180deg,
+		transparent 240deg,
+		transparent 360deg
+	);
+	-webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
+	mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
+	animation: spin-slow 1.15s linear infinite;
+	will-change: transform;
+	pointer-events: none;
+}
+
+/* Limit-hit pulsing card border aura (compositor-only opacity pulse) */
+.card-limit-hit {
+	position: relative;
+	border-color: var(--danger-border);
+}
+
+.card-limit-hit::before {
+	content: '';
+	position: absolute;
+	inset: -1px;
+	border-radius: inherit;
+	border: 1.5px solid var(--destructive);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--destructive) 22%, transparent);
+	pointer-events: none;
+	animation: aura-breathe 1.7s ease-in-out infinite;
+	will-change: opacity;
+}
+
+.gauge-limit-pulse {
+	position: absolute;
+	inset: -3px;
+	border-radius: 9999px;
+	border: 2px solid var(--destructive);
+	animation: live-pulse 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+	pointer-events: none;
+	will-change: transform, opacity;
+}
+
+/* Active progress bar traveling sheen */
+.progress-active-sheen {
+	overflow: hidden;
+}
+
+.progress-active-sheen::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	width: 42%;
+	background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+	animation: shimmer-slide 1.6s ease-in-out infinite;
+	will-change: transform;
+}
+
+/* Limit-hit progress bar animated diagonal stripes */
+.progress-limit-hit {
+	overflow: hidden;
+}
+
+.progress-limit-hit::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	left: 0;
+	right: -24px;
+	background: repeating-linear-gradient(
+		-45deg,
+		rgba(255, 255, 255, 0.26) 0px,
+		rgba(255, 255, 255, 0.26) 6px,
+		transparent 6px,
+		transparent 12px
+	);
+	animation: bar-stripe-shift 0.9s linear infinite;
+	will-change: transform;
+}
+
 .loading-shimmer {
 	position: relative;
 	overflow: hidden;
@@ -285,7 +540,7 @@ dialog::backdrop {
 	will-change: transform;
 }
 
-/* Smooth GPU view transitions when switching tabs or ranges */
+/* Smooth GPU view transitions when switching tabs */
 ::view-transition-old(root),
 ::view-transition-new(root) {
 	animation-duration: 180ms;
@@ -295,11 +550,22 @@ dialog::backdrop {
 	.live-dot-ring,
 	.spin-sync,
 	.buffer-ring,
+	.gauge-active-orbit,
+	.card-limit-hit::before,
+	.gauge-limit-pulse,
+	.progress-active-sheen::after,
+	.progress-limit-hit::after,
 	.loading-shimmer::after {
 		animation: none;
 	}
-	.live-dot-ring {
+	.live-dot-ring,
+	.gauge-limit-pulse {
 		opacity: 0;
+	}
+	.modern-select::picker(select),
+	.modern-select::picker-icon,
+	dialog {
+		transition: none !important;
 	}
 	::view-transition-old(root),
 	::view-transition-new(root) {

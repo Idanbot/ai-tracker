@@ -51,6 +51,13 @@ export interface BucketView {
 	reset_credits_summary?: string;
 	external_5h_pct: number;
 	external_weekly_pct: number;
+	active_last_5m?: boolean;
+	last_activity_at?: string;
+	recent_events_5m?: number;
+	recent_tokens_5m?: number;
+	active_model?: string;
+	limit_hit?: boolean;
+	limit_hit_window?: string;
 	planner: WeeklyPlan;
 }
 
@@ -58,7 +65,10 @@ export interface ProviderROISummary {
 	provider: string;
 	monthly_price_usd: number;
 	period_plan_cost_usd: number;
+	plan_cost_source?: 'billing_history' | 'estimated_rate';
+	plan_months_paid?: number;
 	tracked_api_equiv_usd: number;
+	cache_saved_usd?: number;
 	tracked_quota_share: number;
 	quota_adjusted_cost_usd: number;
 	raw_effective_ratio: number;
@@ -111,6 +121,7 @@ export interface ProviderHealth {
 	latest_cli_version?: string;
 	update_available: boolean;
 	last_version_check_at?: string;
+	next_poll_at?: string;
 }
 
 export interface AlertRecord {
@@ -233,7 +244,65 @@ export interface TimeseriesPayload {
 	source: 'prometheus' | 'sqlite';
 	daily_tokens: DailyTokenPoint[];
 	quota_series: QuotaSeriesPoint[];
+	activity_heatmap?: HeatmapDay[];
+}
+
+export interface HourlyCadencePoint {
+	hour: number;
+	tokens: number;
+	events: number;
+}
+
+export interface WeekdayCadencePoint {
+	weekday: number;
+	tokens: number;
+	active_days: number;
+}
+
+export interface AchievementBadge {
+	id: string;
+	title: string;
+	subtitle: string;
+	category: string;
+	tier: 'locked' | 'bronze' | 'silver' | 'gold' | 'platinum';
+	metric_value: string;
+	unlocked: boolean;
+	progress_pct: number;
+}
+
+export interface InsightsSummary {
+	lifetime_tokens: number;
+	total_active_days: number;
+	current_streak_days: number;
+	longest_streak_days: number;
+	peak_day_date: string;
+	peak_day_tokens: number;
+	longest_turn_sec: number;
+	total_sessions: number;
+	total_api_value_usd: number;
+	total_spent_usd: number;
+	overall_roi_mult: number;
+	net_saved_usd: number;
+	cache_hit_ratio: number;
+	cache_saved_usd: number;
+	peak_hour: number;
+	peak_hour_label: string;
+	busiest_weekday: string;
+	momentum_7d_pct: number;
+	favorite_provider: string;
+	favorite_model: string;
+	achievements: AchievementBadge[];
+}
+
+export interface StaticChartsPayload {
+	generated_at: string;
+	timezone: string;
+	quota_source: 'prometheus' | 'sqlite';
+	weekly_quota_series: QuotaSeriesPoint[];
 	activity_heatmap: HeatmapDay[];
+	hourly_cadence: HourlyCadencePoint[];
+	weekday_cadence: WeekdayCadencePoint[];
+	insights: InsightsSummary;
 }
 
 export interface DashboardPayload {
@@ -266,6 +335,7 @@ export interface ProviderConf {
 	cli_binary: string;
 	npm_package?: string;
 	releases_url?: string;
+	poll_interval_minutes?: number;
 	five_hour_share_pct?: number;
 	weekly_share_pct?: number;
 }

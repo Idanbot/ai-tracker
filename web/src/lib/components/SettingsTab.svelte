@@ -4,6 +4,7 @@
 	import Card from '$lib/components/ui/card/Card.svelte';
 	import Input from '$lib/components/ui/input/Input.svelte';
 	import Label from '$lib/components/ui/label/Label.svelte';
+	import Select from '$lib/components/ui/select/Select.svelte';
 	import Switch from '$lib/components/ui/switch/Switch.svelte';
 	import type { RuntimeSettings, UnpricedModel } from '$lib/types';
 
@@ -41,8 +42,36 @@
 	{#if settings}
 		<form class="space-y-6" onsubmit={onSave}>
 			<Card class="space-y-4 p-5">
-				<h3 class="text-sm font-semibold text-foreground">Schedule, Timezone &amp; Polling Jitter</h3>
+				<h3 class="text-sm font-semibold text-foreground">Schedule, Poll Rates, Timezone &amp; Jitter</h3>
 				<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+					<div>
+						<Label for="set-poll-interval">Global poll interval (min)</Label>
+						<Input id="set-poll-interval" type="number" min="5" max="1440" bind:value={settings.polling.interval_minutes} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-jitter-min">Jitter min (minutes)</Label>
+						<Input id="set-jitter-min" type="number" min="0" max="30" bind:value={settings.polling.jitter_min_minutes} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-jitter-max">Jitter max (minutes)</Label>
+						<Input id="set-jitter-max" type="number" min="0" max="59" bind:value={settings.polling.jitter_max_minutes} class="mt-1" />
+					</div>
+					<div class="flex items-end gap-3 pb-1">
+						<Switch id="set-waking" bind:checked={settings.polling.waking_hours_only} label="Poll during waking hours only" />
+						<Label for="set-waking">Waking-hours-only polling</Label>
+					</div>
+					<div>
+						<Label for="set-post-min">Post-reset delay min (min)</Label>
+						<Input id="set-post-min" type="number" min="0" max="30" bind:value={settings.polling.post_reset_delay_min_minutes} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-post-max">Post-reset delay max (min)</Label>
+						<Input id="set-post-max" type="number" min="0" max="60" bind:value={settings.polling.post_reset_delay_max_minutes} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-ver-hours">CLI version check (hours)</Label>
+						<Input id="set-ver-hours" type="number" min="1" max="168" bind:value={settings.polling.version_check_interval_hours} class="mt-1" />
+					</div>
 					<div>
 						<Label for="set-tz">Timezone (IANA)</Label>
 						<Input id="set-tz" bind:value={settings.timezone} class="mt-1" />
@@ -55,18 +84,6 @@
 						<Label for="set-active-end">Active end hour (24 = midnight)</Label>
 						<Input id="set-active-end" type="number" min="1" max="24" bind:value={settings.active_hours.end_hour} class="mt-1" />
 					</div>
-					<div class="flex items-end gap-3 pb-1">
-						<Switch id="set-waking" bind:checked={settings.polling.waking_hours_only} label="Poll during waking hours only" />
-						<Label for="set-waking">Waking-hours-only polling</Label>
-					</div>
-					<div>
-						<Label for="set-jitter-min">Jitter min (minutes)</Label>
-						<Input id="set-jitter-min" type="number" min="0" max="30" bind:value={settings.polling.jitter_min_minutes} class="mt-1" />
-					</div>
-					<div>
-						<Label for="set-jitter-max">Jitter max (minutes)</Label>
-						<Input id="set-jitter-max" type="number" min="0" max="59" bind:value={settings.polling.jitter_max_minutes} class="mt-1" />
-					</div>
 					<div>
 						<Label for="set-tg-chat">Telegram Chat ID</Label>
 						<Input id="set-tg-chat" bind:value={settings.telegram.chat_id} class="mt-1" />
@@ -76,6 +93,9 @@
 						<Label for="set-tg-enabled">Telegram enabled</Label>
 					</div>
 				</div>
+				<p class="text-[11px] text-muted-foreground">
+					Poll intervals accept 5–1440 minutes (with random jitter to avoid synchronized hits). Changes reschedule immediately on save.
+				</p>
 			</Card>
 
 			<Card class="space-y-4 p-5">
@@ -127,15 +147,15 @@
 			</Card>
 
 			<Card class="space-y-4 p-5">
-				<h3 class="text-sm font-semibold text-foreground">Providers &amp; Monthly Plans</h3>
+				<h3 class="text-sm font-semibold text-foreground">Providers, Monthly Plans &amp; Poll Overrides</h3>
 				<div class="grid gap-4 md:grid-cols-2">
 					{#each Object.keys(settings.providers) as key (key)}
-						<div class="space-y-3 rounded-lg border border-border bg-surface p-4">
+						<div class="space-y-3 rounded-xl border border-border bg-surface p-4">
 							<div class="flex items-center justify-between">
 								<span class="font-medium capitalize text-foreground">{settings.providers[key].display_name || key}</span>
 								<Switch id={`prov-en-${key}`} bind:checked={settings.providers[key].enabled} label={`Enable ${key} provider`} />
 							</div>
-							<div class="grid gap-3 sm:grid-cols-3">
+							<div class="grid gap-3 sm:grid-cols-4">
 								<div>
 									<Label for={`prov-price-${key}`}>Monthly ($)</Label>
 									<Input id={`prov-price-${key}`} type="number" step="0.5" bind:value={settings.providers[key].monthly_price_usd} class="mt-1" />
@@ -145,16 +165,21 @@
 									<Input id={`prov-day-${key}`} type="number" min="1" max="28" bind:value={settings.providers[key].billing_reset_day} class="mt-1" />
 								</div>
 								<div>
+									<Label for={`prov-poll-${key}`}>Poll (min, 0=global)</Label>
+									<Input id={`prov-poll-${key}`} type="number" min="0" max="1440" bind:value={settings.providers[key].poll_interval_minutes} class="mt-1" />
+								</div>
+								<div>
 									<Label for={`prov-5h-${key}`}>5h cap</Label>
-									<select
+									<Select
 										id={`prov-5h-${key}`}
+										name={`prov-5h-${key}`}
 										bind:value={settings.providers[key].has_5h_limit_override}
-										class="mt-1 min-h-9 w-full rounded-md border border-border bg-card px-2 text-xs text-foreground"
+										class="mt-1 w-full bg-card text-xs"
 									>
 										<option value="auto">Auto</option>
 										<option value="true">Has 5h cap</option>
 										<option value="false">No 5h cap</option>
-									</select>
+									</Select>
 								</div>
 							</div>
 						</div>
@@ -224,12 +249,12 @@
 				<div class="grid gap-3 rounded-lg border border-border bg-surface p-3 sm:grid-cols-6 sm:items-end">
 					<div>
 						<Label for="new-price-prov">Provider</Label>
-						<select id="new-price-prov" bind:value={newPriceProvider} class="mt-1 min-h-9 w-full rounded-md border border-border bg-card px-2 text-xs text-foreground">
+						<Select id="new-price-prov" name="new-price-prov" bind:value={newPriceProvider} class="mt-1 w-full bg-card text-xs">
 							<option value="codex">codex</option>
 							<option value="antigravity">antigravity</option>
 							<option value="opencode">opencode</option>
 							<option value="claude">claude</option>
-						</select>
+						</Select>
 					</div>
 					<div>
 						<Label for="new-price-model">Model ID</Label>

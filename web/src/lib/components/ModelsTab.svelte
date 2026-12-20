@@ -1,10 +1,24 @@
 <script lang="ts">
-	import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, CreditCard, Search } from '@lucide/svelte';
+	import {
+		ArrowDown,
+		ArrowUp,
+		Award,
+		ChevronDown,
+		ChevronUp,
+		CreditCard,
+		Flame,
+		Search,
+		Sparkles,
+		TrendingUp,
+		Trophy,
+		Zap
+	} from '@lucide/svelte';
 	import Badge from '$lib/components/ui/badge/Badge.svelte';
 	import Button from '$lib/components/ui/button/Button.svelte';
 	import Card from '$lib/components/ui/card/Card.svelte';
 	import Input from '$lib/components/ui/input/Input.svelte';
 	import Label from '$lib/components/ui/label/Label.svelte';
+	import Select from '$lib/components/ui/select/Select.svelte';
 	import { formatHours, formatPct, formatTokens, formatUSD } from '$lib/format';
 	import {
 		effortsForFilter,
@@ -16,12 +30,14 @@
 	} from '$lib/selectors';
 	import type {
 		AccountHistoryView,
+		AchievementBadge,
 		BillingSummary,
 		ModelRow,
 		ModelSortKey,
 		ProviderROISummary,
 		RangeID,
-		SortDir
+		SortDir,
+		StaticChartsPayload
 	} from '$lib/types';
 
 	interface Props {
@@ -30,10 +46,19 @@
 		roi: ProviderROISummary[];
 		accountHistory: AccountHistoryView[];
 		billingSummary?: BillingSummary;
+		staticData: StaticChartsPayload | null;
 		onManageBilling: () => void;
 	}
 
-	let { rangeDays, models, roi, accountHistory, billingSummary, onManageBilling }: Props = $props();
+	let {
+		rangeDays,
+		models,
+		roi,
+		accountHistory,
+		billingSummary,
+		staticData,
+		onManageBilling
+	}: Props = $props();
 
 	let costMode = $state<'adjusted' | 'raw'>('adjusted');
 	let providerFilter = $state<string>('all');
@@ -68,6 +93,7 @@
 	const totalSpentUSD = $derived(billingSummary?.total_spent_usd ?? totalMonthlyPlanUSD);
 	const totalAPIEquivUSD = $derived(roi.reduce((sum, r) => sum + r.tracked_api_equiv_usd, 0));
 	const rangeLabel = $derived(rangeDays === 'all' ? 'All' : rangeDays);
+	const insights = $derived(staticData?.insights ?? null);
 
 	function syncFilters() {
 		const mOpts = uniqueModels(models, providerFilter);
@@ -92,6 +118,22 @@
 	function billingFor(provider: string) {
 		return billingSummary?.by_provider.find((bp) => bp.provider === provider) ?? null;
 	}
+
+	function tierColor(tier: AchievementBadge['tier']): string {
+		if (tier === 'platinum') return 'var(--tier-platinum)';
+		if (tier === 'gold') return 'var(--tier-gold)';
+		if (tier === 'silver') return 'var(--tier-silver)';
+		if (tier === 'bronze') return 'var(--tier-bronze)';
+		return 'var(--muted-foreground)';
+	}
+
+	function formatLongDuration(sec: number): string {
+		if (!sec || sec <= 0) return '—';
+		const h = Math.floor(sec / 3600);
+		const m = Math.round((sec % 3600) / 60);
+		if (h > 0) return `${h}h ${m}m`;
+		return `${Math.max(1, m)}m`;
+	}
 </script>
 
 <section aria-labelledby="roi-heading" class="space-y-4">
@@ -101,7 +143,7 @@
 				Subscription ROI, Total Spent &amp; Real Cost
 			</h2>
 			<p class="text-sm text-muted-foreground">
-				Track every paid month across providers alongside API-equivalent value and real $/1M rates.
+				Billing-backed comparison of what you actually paid vs API-equivalent value unlocked.
 			</p>
 		</div>
 		<div class="flex flex-wrap items-center gap-2">
@@ -110,7 +152,7 @@
 				Manage Plans &amp; History
 			</Button>
 			<div
-				class="flex items-center gap-1 rounded-md border border-border bg-card p-1"
+				class="flex items-center gap-0.5 rounded-full border border-border bg-surface p-1"
 				role="group"
 				aria-label="Effective cost calculation mode"
 			>
@@ -118,7 +160,7 @@
 					type="button"
 					aria-pressed={costMode === 'adjusted'}
 					onclick={() => (costMode = 'adjusted')}
-					class={`min-h-8 cursor-pointer rounded px-3 text-xs font-medium transition-colors ${
+					class={`min-h-7 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors ${
 						costMode === 'adjusted'
 							? 'bg-primary text-primary-foreground'
 							: 'text-muted-foreground hover:text-foreground'
@@ -130,7 +172,7 @@
 					type="button"
 					aria-pressed={costMode === 'raw'}
 					onclick={() => (costMode = 'raw')}
-					class={`min-h-8 cursor-pointer rounded px-3 text-xs font-medium transition-colors ${
+					class={`min-h-7 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors ${
 						costMode === 'raw'
 							? 'bg-primary text-primary-foreground'
 							: 'text-muted-foreground hover:text-foreground'
@@ -198,38 +240,152 @@
 	</div>
 
 	{#if roi.length > 0}
-		<div class="grid gap-4 md:grid-cols-3">
-			{#each roi as r (r.provider)}
-				<Card class="space-y-1.5 p-4">
-					<div class="flex items-center justify-between">
-						<h3 class="text-sm font-semibold capitalize text-foreground">{r.provider}</h3>
-						<Badge variant={r.savings_pct >= 0 ? 'success' : 'warning'}>
-							{r.savings_pct >= 0
-								? `${r.savings_pct.toFixed(0)}% saved`
-								: `${Math.abs(r.savings_pct).toFixed(0)}% underused`}
-						</Badge>
+		<div class="space-y-2">
+			<div class="grid gap-4 md:grid-cols-3">
+				{#each roi as r (r.provider)}
+					<Card class="space-y-2 p-4">
+						<div class="flex items-center justify-between gap-2">
+							<h3 class="text-sm font-semibold capitalize text-foreground">{r.provider}</h3>
+							<Badge variant={r.savings_pct >= 0 ? 'success' : 'warning'}>
+								{r.savings_pct >= 0
+									? `${r.savings_pct.toFixed(0)}% saved${r.roi_multiplier > 0 ? ` · ${r.roi_multiplier.toFixed(1)}×` : ''}`
+									: `${Math.abs(r.savings_pct).toFixed(0)}% underused`}
+							</Badge>
+						</div>
+						<div class="flex justify-between text-xs tabular-nums text-muted-foreground">
+							<span>
+								Paid ({rangeLabel}): <strong class="text-foreground">{formatUSD(r.period_plan_cost_usd)}</strong>
+							</span>
+							<span>API value: <strong class="text-success-fg">{formatUSD(r.tracked_api_equiv_usd)}</strong></span>
+						</div>
+						<div class="flex justify-between text-xs tabular-nums text-muted-foreground">
+							<span>
+								Total spent: <strong class="text-foreground">{formatUSD(billingFor(r.provider)?.total_spent_usd ?? r.monthly_price_usd)}</strong>
+								({billingFor(r.provider)?.total_months_paid ?? 1}m)
+							</span>
+							<span class={r.plan_cost_source === 'billing_history' ? 'text-success-fg' : 'text-warning-fg'}>
+								{r.plan_cost_source === 'billing_history' ? 'billing history' : 'est. rate'}
+							</span>
+						</div>
+						<div class="flex justify-between text-xs tabular-nums text-muted-foreground">
+							<span>
+								Tracked share: <strong class="text-foreground">{formatPct(r.tracked_quota_share * 100)}</strong>
+								{#if r.external_weekly_pct > 0}
+									({formatPct(r.external_weekly_pct)} ext)
+								{/if}
+							</span>
+							{#if (r.cache_saved_usd ?? 0) > 0}
+								<span>Cache saved: <strong class="text-accent">{formatUSD(r.cache_saved_usd ?? 0)}</strong></span>
+							{/if}
+						</div>
+					</Card>
+				{/each}
+			</div>
+			<p class="text-[11px] text-muted-foreground">
+				<strong>Saved %</strong> = <code>(API Value − Quota-Adjusted Plan Paid) ÷ API Value</code>.
+				Uses your logged billing history when available (prorated for bounded ranges, exact cumulative total on <strong>All</strong>),
+				or falls back to configured monthly price.
+			</p>
+		</div>
+	{/if}
+
+	{#if insights}
+		<div class="space-y-3 pt-2">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div>
+					<h3 class="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+						<Trophy class="h-4 w-4 text-accent" aria-hidden="true" />
+						Account-Wide Historic Insights &amp; Achievements
+					</h3>
+					<p class="text-xs text-muted-foreground">
+						All-time highlights deduped across official account totals and local sessions.
+					</p>
+				</div>
+				<Badge variant="info">
+					{insights.achievements.filter((a) => a.unlocked).length} / {insights.achievements.length} unlocked
+				</Badge>
+			</div>
+
+			<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+				<Card class="p-3.5 text-xs tabular-nums">
+					<div class="flex items-center gap-1 text-muted-foreground">
+						<Sparkles class="h-3.5 w-3.5" aria-hidden="true" /> Lifetime
 					</div>
-					<div class="flex justify-between text-xs tabular-nums text-muted-foreground">
-						<span>Plan ({rangeLabel}): {formatUSD(r.period_plan_cost_usd)}</span>
-						<span>API value: {formatUSD(r.tracked_api_equiv_usd)}</span>
-					</div>
-					<div class="flex justify-between text-xs tabular-nums text-muted-foreground">
-						<span>
-							Total spent: <strong class="text-foreground">{formatUSD(billingFor(r.provider)?.total_spent_usd ?? r.monthly_price_usd)}</strong>
-							({billingFor(r.provider)?.total_months_paid ?? 1}m)
-						</span>
-						{#if billingFor(r.provider) && !billingFor(r.provider)?.has_manual_history}
-							<span class="text-warning-fg">default 1m</span>
-						{/if}
-					</div>
-					<div class="text-xs tabular-nums text-muted-foreground">
-						Tracked share: <strong class="text-foreground">{formatPct(r.tracked_quota_share * 100)}</strong>
-						{#if r.external_weekly_pct > 0}
-							({formatPct(r.external_weekly_pct)} external)
-						{/if}
-					</div>
+					<div class="mt-1 text-lg font-semibold text-foreground">{formatTokens(insights.lifetime_tokens)}</div>
+					<div class="text-[11px] text-muted-foreground">{insights.total_sessions} sessions</div>
 				</Card>
-			{/each}
+				<Card class="p-3.5 text-xs tabular-nums">
+					<div class="flex items-center gap-1 text-muted-foreground">
+						<TrendingUp class="h-3.5 w-3.5" aria-hidden="true" /> Net Saved
+					</div>
+					<div class="mt-1 text-lg font-semibold text-success-fg">{formatUSD(Math.max(0, insights.net_saved_usd))}</div>
+					<div class="text-[11px] text-muted-foreground">{insights.overall_roi_mult.toFixed(1)}× all-time ROI</div>
+				</Card>
+				<Card class="p-3.5 text-xs tabular-nums">
+					<div class="flex items-center gap-1 text-muted-foreground">
+						<Zap class="h-3.5 w-3.5" aria-hidden="true" /> Cache Saved
+					</div>
+					<div class="mt-1 text-lg font-semibold text-accent">{formatUSD(insights.cache_saved_usd)}</div>
+					<div class="text-[11px] text-muted-foreground">{(insights.cache_hit_ratio * 100).toFixed(0)}% hit ratio</div>
+				</Card>
+				<Card class="p-3.5 text-xs tabular-nums">
+					<div class="flex items-center gap-1 text-muted-foreground">
+						<Flame class="h-3.5 w-3.5" aria-hidden="true" /> Best Streak
+					</div>
+					<div class="mt-1 text-lg font-semibold text-foreground">{insights.longest_streak_days}d</div>
+					<div class="text-[11px] text-muted-foreground">Now {insights.current_streak_days}d · {insights.total_active_days}d active</div>
+				</Card>
+				<Card class="p-3.5 text-xs tabular-nums">
+					<div class="text-muted-foreground">Peak Day</div>
+					<div class="mt-1 text-lg font-semibold text-foreground">{formatTokens(insights.peak_day_tokens)}</div>
+					<div class="text-[11px] text-muted-foreground">{insights.peak_day_date || '—'}</div>
+				</Card>
+				<Card class="p-3.5 text-xs tabular-nums">
+					<div class="text-muted-foreground">7d Momentum</div>
+					<div class={`mt-1 text-lg font-semibold ${insights.momentum_7d_pct >= 0 ? 'text-success-fg' : 'text-warning-fg'}`}>
+						{insights.momentum_7d_pct >= 0 ? '+' : ''}{insights.momentum_7d_pct.toFixed(0)}%
+					</div>
+					<div class="text-[11px] text-muted-foreground">Longest turn: {formatLongDuration(insights.longest_turn_sec)}</div>
+				</Card>
+			</div>
+
+			<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+				{#each insights.achievements as badge (badge.id)}
+					<Card class={`flex flex-col justify-between gap-2.5 p-3.5 ${badge.unlocked ? '' : 'opacity-75'}`}>
+						<div class="flex items-start justify-between gap-2">
+							<div>
+								<div class="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+									<Award
+										class="h-4 w-4 shrink-0"
+										style={`color: ${tierColor(badge.tier)};`}
+										aria-hidden="true"
+									/>
+									{badge.title}
+								</div>
+								<div class="mt-0.5 text-[11px] text-muted-foreground">{badge.subtitle}</div>
+							</div>
+							<span
+								class="rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+								style={`color: ${tierColor(badge.tier)}; border-color: color-mix(in srgb, ${tierColor(badge.tier)} 45%, transparent);`}
+							>
+								{badge.tier}
+							</span>
+						</div>
+						<div class="space-y-1">
+							<div class="flex items-center justify-between text-[11px] tabular-nums">
+								<span class="font-medium text-foreground">{badge.metric_value}</span>
+								<span class="text-muted-foreground">{Math.round(badge.progress_pct)}%</span>
+							</div>
+							<div class="h-1.5 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+								<div
+									class="h-full rounded-full transition-[width] duration-300"
+									style={`width: ${badge.progress_pct}%; background-color: ${tierColor(badge.tier)};`}
+								></div>
+							</div>
+						</div>
+					</Card>
+				{/each}
+			</div>
 		</div>
 	{/if}
 
@@ -247,19 +403,19 @@
 							<Badge variant="info">{ah.earliest_date || '—'} → {ah.latest_date || '—'}</Badge>
 						</div>
 						<div class="grid gap-3 text-xs tabular-nums sm:grid-cols-3">
-							<div class="rounded-md border border-border bg-surface p-2.5">
+							<div class="rounded-xl border border-border bg-surface p-2.5">
 								<div class="text-muted-foreground">Lifetime tokens</div>
 								<div class="mt-0.5 text-base font-semibold text-foreground">
 									{formatTokens(ah.lifetime_tokens)}
 								</div>
 							</div>
-							<div class="rounded-md border border-border bg-surface p-2.5">
+							<div class="rounded-xl border border-border bg-surface p-2.5">
 								<div class="text-muted-foreground">Peak day</div>
 								<div class="mt-0.5 text-base font-semibold text-accent">
 									{formatTokens(ah.peak_daily_tokens)}
 								</div>
 							</div>
-							<div class="rounded-md border border-border bg-surface p-2.5">
+							<div class="rounded-xl border border-border bg-surface p-2.5">
 								<div class="text-muted-foreground">Streak / Active</div>
 								<div class="mt-0.5 text-base font-semibold text-foreground">
 									{ah.current_streak_days}d
@@ -316,26 +472,28 @@
 
 			<div>
 				<Label for="provider-filter" class="sr-only">Filter by provider</Label>
-				<select
+				<Select
 					id="provider-filter"
+					name="provider-filter"
 					bind:value={providerFilter}
 					onchange={() => syncFilters()}
-					class="min-h-8 rounded-md border border-border bg-card px-2.5 text-xs capitalize text-foreground"
+					class="min-h-8 w-36 bg-card text-xs capitalize"
 				>
 					<option value="all">All providers</option>
 					{#each providerOptions as p (p)}
 						<option value={p}>{p}</option>
 					{/each}
-				</select>
+				</Select>
 			</div>
 
 			<div>
 				<Label for="table-model-filter" class="sr-only">Filter by model</Label>
-				<select
+				<Select
 					id="table-model-filter"
+					name="table-model-filter"
 					bind:value={tableModelFilter}
 					onchange={() => syncFilters()}
-					class="min-h-8 max-w-48 rounded-md border border-border bg-card px-2.5 text-xs text-foreground"
+					class="min-h-8 w-44 max-w-52 bg-card text-xs"
 				>
 					<option value="all">All models</option>
 					{#each modelOptions as opt (opt.key)}
@@ -343,29 +501,31 @@
 							{providerFilter === 'all' ? `${opt.provider} · ${opt.model}` : opt.model}
 						</option>
 					{/each}
-				</select>
+				</Select>
 			</div>
 
 			<div>
 				<Label for="table-effort-filter" class="sr-only">Filter by effort</Label>
-				<select
+				<Select
 					id="table-effort-filter"
+					name="table-effort-filter"
 					bind:value={tableEffortFilter}
-					class="min-h-8 rounded-md border border-border bg-card px-2.5 text-xs text-foreground"
+					class="min-h-8 w-32 bg-card text-xs"
 				>
 					<option value="all">All efforts</option>
 					{#each effortOptions as eff (eff)}
 						<option value={eff}>{eff}</option>
 					{/each}
-				</select>
+				</Select>
 			</div>
 
 			<div>
 				<Label for="table-sort-key" class="sr-only">Sort breakdown by</Label>
-				<select
+				<Select
 					id="table-sort-key"
+					name="table-sort-key"
 					bind:value={sortKey}
-					class="min-h-8 rounded-md border border-border bg-card px-2.5 text-xs text-foreground"
+					class="min-h-8 w-40 bg-card text-xs"
 				>
 					<option value="api_equiv_usd">Sort: API Value</option>
 					<option value="total_tokens">Sort: Tokens</option>
@@ -374,7 +534,7 @@
 					<option value="real_usd_per_hour">Sort: Real $/hr</option>
 					<option value="active_hours">Sort: Active Hrs</option>
 					<option value="model">Sort: Model Name</option>
-				</select>
+				</Select>
 			</div>
 
 			<Button
