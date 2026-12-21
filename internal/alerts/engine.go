@@ -265,6 +265,9 @@ func (e *Engine) FlushQuietQueue(ctx context.Context, now time.Time) (int, error
 	if !cfg.Telegram.Enabled || e.notifier == nil {
 		return 0, nil
 	}
+	if e.ShouldDeferQuietFlushForMorningBrief(now) {
+		return 0, nil
+	}
 	queued, err := e.store.ListQueuedQuietAlerts()
 	if err != nil || len(queued) == 0 {
 		return 0, err

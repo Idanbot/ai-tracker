@@ -2,6 +2,8 @@ import type {
 	ActivityLog,
 	BillingSummary,
 	DashboardPayload,
+	MorningBriefConfig,
+	MorningBriefPreview,
 	RangeID,
 	RuntimeSettings,
 	StaticChartsPayload,
@@ -54,6 +56,14 @@ export const api = {
 			method: 'POST'
 		}),
 	testAlert: () => fetchJSON<{ status?: string }>('/api/v1/alerts/test', { method: 'POST' }),
+	previewMorningBrief: (cfg?: MorningBriefConfig) =>
+		fetchJSON<MorningBriefPreview>('/api/v1/alerts/morning-brief/preview', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(cfg ?? {})
+		}),
+	sendMorningBrief: () =>
+		fetchJSON<{ status?: string }>('/api/v1/alerts/morning-brief', { method: 'POST' }),
 	createBillingPlan: (plan: Omit<SubscriptionPlan, 'id' | 'updated_at'>) =>
 		fetchJSON<{ plan: SubscriptionPlan; plans: SubscriptionPlan[]; summary: BillingSummary }>(
 			'/api/v1/billing/plans',

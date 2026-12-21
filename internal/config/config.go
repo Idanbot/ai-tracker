@@ -87,26 +87,44 @@ type TelegramConfig struct {
 	APIBaseURL string `yaml:"api_base_url" json:"api_base_url"`
 }
 
+// MorningBriefConfig controls the configurable start-of-active-hours / morning Telegram status summary.
+type MorningBriefConfig struct {
+	Enabled            bool     `yaml:"enabled" json:"enabled"`
+	ScheduleMode       string   `yaml:"schedule_mode" json:"schedule_mode"` // quiet_end | custom_time
+	CustomTime         string   `yaml:"custom_time" json:"custom_time"`     // HH:MM in Config.Timezone
+	DelayMinutes       int      `yaml:"delay_minutes" json:"delay_minutes"` // 0..180 after quiet_end or custom_time
+	Format             string   `yaml:"format" json:"format"`               // compact | detailed
+	Silent             bool     `yaml:"silent" json:"silent"`
+	MergeOvernight     bool     `yaml:"merge_overnight_alerts" json:"merge_overnight_alerts"`
+	HideInactiveBuckets bool    `yaml:"hide_inactive_buckets" json:"hide_inactive_buckets"`
+	Include5h          bool     `yaml:"include_5h" json:"include_5h"`
+	IncludeWeeklyPlan  bool     `yaml:"include_weekly_plan" json:"include_weekly_plan"`
+	IncludeMonthlyPlan bool     `yaml:"include_monthly_plan" json:"include_monthly_plan"`
+	IncludeWorkHours   bool     `yaml:"include_work_hours" json:"include_work_hours"`
+	Providers          []string `yaml:"providers" json:"providers"` // empty = all enabled providers
+}
+
 // AlertsConfig holds thresholds and rule toggles.
 type AlertsConfig struct {
-	Warn5hPct                     float64 `yaml:"warn_5h_pct" json:"warn_5h_pct"`
-	Crit5hPct                     float64 `yaml:"crit_5h_pct" json:"crit_5h_pct"`
-	WarnWeeklyPct                 float64 `yaml:"warn_weekly_pct" json:"warn_weekly_pct"`
-	WeeklyUnderuseLeadHours       int     `yaml:"weekly_underuse_lead_hours" json:"weekly_underuse_lead_hours"`
-	WeeklyUnderuseMinRemainingPct float64 `yaml:"weekly_underuse_min_remaining_pct" json:"weekly_underuse_min_remaining_pct"`
-	WeeklyTargetRemainingPct      float64 `yaml:"weekly_target_remaining_pct" json:"weekly_target_remaining_pct"`
-	EnableWeeklyMonthlyReset      bool    `yaml:"enable_weekly_monthly_reset_alerts" json:"enable_weekly_monthly_reset_alerts"`
-	Enable5hReset                 bool    `yaml:"enable_5h_reset_alerts" json:"enable_5h_reset_alerts"`
-	EnableStartClockNudge         bool    `yaml:"enable_start_clock_nudge" json:"enable_start_clock_nudge"`
-	EnableCLIUpdateAlerts         bool    `yaml:"enable_cli_update_alerts" json:"enable_cli_update_alerts"`
-	EnableDailyMorningBrief       bool    `yaml:"enable_daily_morning_brief" json:"enable_daily_morning_brief"`
-	SameRuleCooldownMinutes       int     `yaml:"same_rule_cooldown_minutes" json:"same_rule_cooldown_minutes"`
-	ResetGroupWindowMinutes       int     `yaml:"reset_group_window_minutes" json:"reset_group_window_minutes"`
-	BatchWindowSeconds            int     `yaml:"batch_window_seconds" json:"batch_window_seconds"`
-	FastUnblockThresholdPct       float64 `yaml:"fast_unblock_threshold_pct" json:"fast_unblock_threshold_pct"`
-	Idle5hThresholdPct            float64 `yaml:"idle_5h_threshold_pct" json:"idle_5h_threshold_pct"`
-	IdleStreakResets              int     `yaml:"idle_streak_resets" json:"idle_streak_resets"`
-	SilentInfoNotifications       bool    `yaml:"silent_info_notifications" json:"silent_info_notifications"`
+	Warn5hPct                     float64            `yaml:"warn_5h_pct" json:"warn_5h_pct"`
+	Crit5hPct                     float64            `yaml:"crit_5h_pct" json:"crit_5h_pct"`
+	WarnWeeklyPct                 float64            `yaml:"warn_weekly_pct" json:"warn_weekly_pct"`
+	WeeklyUnderuseLeadHours       int                `yaml:"weekly_underuse_lead_hours" json:"weekly_underuse_lead_hours"`
+	WeeklyUnderuseMinRemainingPct float64            `yaml:"weekly_underuse_min_remaining_pct" json:"weekly_underuse_min_remaining_pct"`
+	WeeklyTargetRemainingPct      float64            `yaml:"weekly_target_remaining_pct" json:"weekly_target_remaining_pct"`
+	EnableWeeklyMonthlyReset      bool               `yaml:"enable_weekly_monthly_reset_alerts" json:"enable_weekly_monthly_reset_alerts"`
+	Enable5hReset                 bool               `yaml:"enable_5h_reset_alerts" json:"enable_5h_reset_alerts"`
+	EnableStartClockNudge         bool               `yaml:"enable_start_clock_nudge" json:"enable_start_clock_nudge"`
+	EnableCLIUpdateAlerts         bool               `yaml:"enable_cli_update_alerts" json:"enable_cli_update_alerts"`
+	EnableDailyMorningBrief       bool               `yaml:"enable_daily_morning_brief" json:"enable_daily_morning_brief"`
+	SameRuleCooldownMinutes       int                `yaml:"same_rule_cooldown_minutes" json:"same_rule_cooldown_minutes"`
+	ResetGroupWindowMinutes       int                `yaml:"reset_group_window_minutes" json:"reset_group_window_minutes"`
+	BatchWindowSeconds            int                `yaml:"batch_window_seconds" json:"batch_window_seconds"`
+	FastUnblockThresholdPct       float64            `yaml:"fast_unblock_threshold_pct" json:"fast_unblock_threshold_pct"`
+	Idle5hThresholdPct            float64            `yaml:"idle_5h_threshold_pct" json:"idle_5h_threshold_pct"`
+	IdleStreakResets              int                `yaml:"idle_streak_resets" json:"idle_streak_resets"`
+	SilentInfoNotifications       bool               `yaml:"silent_info_notifications" json:"silent_info_notifications"`
+	MorningBrief                  MorningBriefConfig `yaml:"morning_brief" json:"morning_brief"`
 }
 
 // ProviderConf holds configuration for a single AI provider subscription.
@@ -178,7 +196,7 @@ func DefaultConfig() *Config {
 			Enable5hReset:                 true,
 			EnableStartClockNudge:         true,
 			EnableCLIUpdateAlerts:         true,
-			EnableDailyMorningBrief:       false,
+			EnableDailyMorningBrief:       true,
 			SameRuleCooldownMinutes:       120,
 			ResetGroupWindowMinutes:       45,
 			BatchWindowSeconds:            60,
@@ -186,6 +204,21 @@ func DefaultConfig() *Config {
 			Idle5hThresholdPct:            5,
 			IdleStreakResets:              2,
 			SilentInfoNotifications:       true,
+			MorningBrief: MorningBriefConfig{
+				Enabled:             true,
+				ScheduleMode:        "quiet_end",
+				CustomTime:          "09:00",
+				DelayMinutes:        0,
+				Format:              "compact",
+				Silent:              true,
+				MergeOvernight:      true,
+				HideInactiveBuckets: true,
+				Include5h:           true,
+				IncludeWeeklyPlan:   true,
+				IncludeMonthlyPlan:  true,
+				IncludeWorkHours:    true,
+				Providers:           []string{},
+			},
 		},
 		Providers: map[string]ProviderConf{
 			"codex": {
@@ -385,6 +418,10 @@ func (c *Config) Validate() error {
 	} else if c.Alerts.IdleStreakResets < 1 || c.Alerts.IdleStreakResets > 20 {
 		return fmt.Errorf("alerts.idle_streak_resets (%d) must be between 1 and 20", c.Alerts.IdleStreakResets)
 	}
+	if err := c.Alerts.MorningBrief.Validate(); err != nil {
+		return err
+	}
+	c.Alerts.EnableDailyMorningBrief = c.Alerts.MorningBrief.Enabled
 	if c.Telegram.APIBaseURL == "" {
 		c.Telegram.APIBaseURL = "https://api.telegram.org"
 	}
@@ -456,12 +493,64 @@ func (c *Config) LookupPrice(provider, model string) ModelPrice {
 func (c *Config) Clone() *Config {
 	out := *c
 	out.Hermes.ProviderFilter = append([]string(nil), c.Hermes.ProviderFilter...)
+	out.Alerts.MorningBrief.Providers = append([]string(nil), c.Alerts.MorningBrief.Providers...)
 	out.Providers = make(map[string]ProviderConf, len(c.Providers))
 	for k, v := range c.Providers {
 		out.Providers[k] = v
 	}
 	out.Pricing = append([]ModelPrice(nil), c.Pricing...)
 	return &out
+}
+
+// Validate normalizes defaults and checks bounds on MorningBriefConfig.
+func (m *MorningBriefConfig) Validate() error {
+	mode := strings.ToLower(strings.TrimSpace(m.ScheduleMode))
+	if mode == "" {
+		mode = "quiet_end"
+	}
+	if mode != "quiet_end" && mode != "custom_time" {
+		return fmt.Errorf("alerts.morning_brief.schedule_mode %q must be quiet_end or custom_time", m.ScheduleMode)
+	}
+	m.ScheduleMode = mode
+
+	ct := strings.TrimSpace(m.CustomTime)
+	if ct == "" {
+		ct = "09:00"
+	}
+	if len(ct) != 5 || ct[2] != ':' {
+		return fmt.Errorf("alerts.morning_brief.custom_time %q must be HH:MM", m.CustomTime)
+	}
+	hh, errH := strconv.Atoi(ct[:2])
+	mm, errM := strconv.Atoi(ct[3:])
+	if errH != nil || errM != nil || hh < 0 || hh > 23 || mm < 0 || mm > 59 {
+		return fmt.Errorf("alerts.morning_brief.custom_time %q must be valid 24h HH:MM", m.CustomTime)
+	}
+	m.CustomTime = ct
+
+	if m.DelayMinutes < 0 || m.DelayMinutes > 180 {
+		return fmt.Errorf("alerts.morning_brief.delay_minutes (%d) must be between 0 and 180", m.DelayMinutes)
+	}
+
+	fm := strings.ToLower(strings.TrimSpace(m.Format))
+	if fm == "" {
+		fm = "compact"
+	}
+	if fm != "compact" && fm != "detailed" {
+		return fmt.Errorf("alerts.morning_brief.format %q must be compact or detailed", m.Format)
+	}
+	m.Format = fm
+
+	cleaned := make([]string, 0, len(m.Providers))
+	seen := make(map[string]bool, len(m.Providers))
+	for _, p := range m.Providers {
+		key := strings.ToLower(strings.TrimSpace(p))
+		if key != "" && !seen[key] {
+			seen[key] = true
+			cleaned = append(cleaned, key)
+		}
+	}
+	m.Providers = cleaned
+	return nil
 }
 
 // RuntimeSettings is the subset of Config editable via the Web UI and persisted in SQLite.

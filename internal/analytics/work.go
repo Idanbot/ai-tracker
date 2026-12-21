@@ -33,6 +33,73 @@ type WorkEstimate struct {
 	EstHoursLeftWeekly float64 `json:"est_hours_left_weekly"`
 }
 
+// ProviderCodingBurnRate holds aggregate active-coding quota burn rates per provider.
+type ProviderCodingBurnRate struct {
+	ActiveHours      float64 `json:"active_hours"`
+	Pct5hPerHour     float64 `json:"pct_5h_per_hour"`
+	PctWeeklyPerHour float64 `json:"pct_weekly_per_hour"`
+}
+
+// ComputeProviderCodingBurnRates clusters turns using the same MaxActiveGap/MinTurnDuration rules
+// as ComputeWorkEstimates and returns per-provider active-coding quota burn rates.
+// Burn rates are left at 0 when a provider has less than 0.25h (15m) of observed coding time.
+func ComputeProviderCodingBurnRates(events []store.UsageEvent) map[string]ProviderCodingBurnRate {
+	type streamKey struct{ provider, clientApp, hostID string }
+	streams := map[streamKey][]store.UsageEvent{}
+	for _, e := range events {
+		sk := streamKey{e.Provider, e.ClientApp, e.HostID}
+		streams[sk] = append(streams[sk], e)
+	}
+
+	type accum struct {
+		activeSec float64
+		pct5h     float64
+		pctWeekly float64
+	}
+	aggs := map[string]*accum{}
+	for _, stream := range streams {
+		sort.Slice(stream, func(i, j int) bool {
+			return stream[i].TS.Before(stream[j].TS)
+		})
+		for i, e := range stream {
+			dur := time.Duration(e.DurationMS) * time.Millisecond
+			if dur < MinTurnDuration {
+				dur = MinTurnDuration
+			}
+			activeSec := dur.Seconds()
+			if i > 0 {
+				gap := e.TS.Sub(stream[i-1].TS)
+				if gap > 0 && gap <= MaxActiveGap {
+					activeSec = gap.Seconds()
+					if dur.Seconds() > activeSec {
+						activeSec = dur.Seconds()
+					}
+				}
+			}
+			a, ok := aggs[e.Provider]
+			if !ok {
+				a = &accum{}
+				aggs[e.Provider] = a
+			}
+			a.activeSec += activeSec
+			a.pct5h += e.Estimated5hPct
+			a.pctWeekly += e.EstimatedWeeklyPct
+		}
+	}
+
+	out := make(map[string]ProviderCodingBurnRate, len(aggs))
+	for prov, a := range aggs {
+		hours := a.activeSec / 3600.0
+		rate := ProviderCodingBurnRate{ActiveHours: hours}
+		if hours >= 0.25 {
+			rate.Pct5hPerHour = a.pct5h / hours
+			rate.PctWeeklyPerHour = a.pctWeekly / hours
+		}
+		out[prov] = rate
+	}
+	return out
+}
+
 // ComputeWorkEstimates clusters turns separated by <= MaxActiveGap per (provider, client_app, host_id)
 // into active coding hours and derives per-hour burn rates and remaining-hour estimates.
 func ComputeWorkEstimates(

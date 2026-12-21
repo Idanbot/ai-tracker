@@ -395,7 +395,31 @@ export interface RuntimeSettings {
 		idle_5h_threshold_pct: number;
 		idle_streak_resets: number;
 		silent_info_notifications: boolean;
+		morning_brief: MorningBriefConfig;
 	};
 	providers: Record<string, ProviderConf>;
 	model_pricing: ModelPrice[];
+}
+
+export interface MorningBriefConfig {
+	enabled: boolean;
+	schedule_mode: 'quiet_end' | 'custom_time';
+	custom_time: string;
+	delay_minutes: number;
+	format: 'compact' | 'detailed';
+	silent: boolean;
+	merge_overnight_alerts: boolean;
+	hide_inactive_buckets: boolean;
+	include_5h: boolean;
+	include_weekly_plan: boolean;
+	include_monthly_plan: boolean;
+	include_work_hours: boolean;
+	providers: string[];
+}
+
+export interface MorningBriefPreview {
+	title: string;
+	body: string;
+	html: string;
+	has_content: boolean;
 }

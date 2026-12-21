@@ -85,6 +85,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/providers/{provider}/poll", s.handleManualPoll)
 	s.mux.HandleFunc("POST /api/v1/providers/{provider}/retry-auth", s.handleRetryAuth)
 	s.mux.HandleFunc("POST /api/v1/alerts/test", s.handleTestAlert)
+	s.mux.HandleFunc("POST /api/v1/alerts/morning-brief", s.handleSendMorningBrief)
+	s.mux.HandleFunc("POST /api/v1/alerts/morning-brief/preview", s.handlePreviewMorningBrief)
 
 	s.mux.HandleFunc("/", s.handleStatic)
 }
@@ -439,6 +441,65 @@ func (s *Server) handleTestAlert(w http.ResponseWriter, r *http.Request) {
 		Provider: "system",
 		Source:   "alerts",
 		Summary:  "Test Telegram alert triggered",
+		Details:  "status=" + status,
+	})
+	writeJSON(w, http.StatusOK, map[string]string{"status": status})
+}
+
+func (s *Server) handlePreviewMorningBrief(w http.ResponseWriter, r *http.Request) {
+	if s.alerts == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "alerts engine unavailable"})
+		return
+	}
+	override := s.GetConfig().Alerts.MorningBrief
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&override); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid morning brief config JSON"})
+			return
+		}
+		if err := override.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	title, body, hasContent := s.alerts.BuildMorningBrief(time.Now().UTC(), &override, nil)
+	htmlText := ""
+	if hasContent {
+		htmlText = alerts.FormatTelegramHTML("info", "morning_brief", title, body)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"title":       title,
+		"body":        body,
+		"html":        htmlText,
+		"has_content": hasContent,
+	})
+}
+
+func (s *Server) handleSendMorningBrief(w http.ResponseWriter, r *http.Request) {
+	if s.alerts == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "alerts engine unavailable"})
+		return
+	}
+	now := time.Now().UTC()
+	status, err := s.alerts.SendMorningBriefNow(r.Context(), now, nil)
+	if err != nil {
+		_ = s.store.InsertActivityLog(store.ActivityLog{
+			TS:       now,
+			Level:    "error",
+			Provider: "system",
+			Source:   "alerts",
+			Summary:  "Manual morning brief failed",
+			Details:  err.Error(),
+		})
+		writeJSON(w, http.StatusBadGateway, map[string]string{"status": status, "error": err.Error()})
+		return
+	}
+	_ = s.store.InsertActivityLog(store.ActivityLog{
+		TS:       now,
+		Level:    "info",
+		Provider: "system",
+		Source:   "alerts",
+		Summary:  "Manual morning brief triggered",
 		Details:  "status=" + status,
 	})
 	writeJSON(w, http.StatusOK, map[string]string{"status": status})

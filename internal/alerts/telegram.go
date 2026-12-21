@@ -76,6 +76,8 @@ func alertEmoji(severity, rule string) string {
 		return "✅"
 	case "overnight_digest":
 		return "🌙"
+	case "morning_brief":
+		return "🌅"
 	}
 	switch strings.ToLower(strings.TrimSpace(severity)) {
 	case "critical":

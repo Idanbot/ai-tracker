@@ -47,7 +47,7 @@ alerts:
   enable_5h_reset_alerts: true
   enable_start_clock_nudge: true
   enable_cli_update_alerts: true
-  enable_daily_morning_brief: false
+  enable_daily_morning_brief: true
   same_rule_cooldown_minutes: 120
   reset_group_window_minutes: 45
   batch_window_seconds: 60
@@ -55,6 +55,20 @@ alerts:
   idle_5h_threshold_pct: 5
   idle_streak_resets: 2
   silent_info_notifications: true
+  morning_brief:
+    enabled: true
+    schedule_mode: quiet_end # quiet_end | custom_time
+    custom_time: "09:00"
+    delay_minutes: 0
+    format: compact # compact | detailed
+    silent: true
+    merge_overnight_alerts: true
+    hide_inactive_buckets: true
+    include_5h: true
+    include_weekly_plan: true
+    include_monthly_plan: true
+    include_work_hours: true
+    providers: [] # empty = all enabled providers
 
 providers:
   codex:

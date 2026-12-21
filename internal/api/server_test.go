@@ -304,4 +304,30 @@ func TestAPIAuthDashboardCalibrateAndSettings(t *testing.T) {
 			t.Fatalf("expected antigravity billing_history plan cost source, got %+v", r)
 		}
 	}
+
+	// Morning brief preview and manual send endpoints.
+	reqPrev := httptest.NewRequest(http.MethodPost, "/api/v1/alerts/morning-brief/preview", bytes.NewBufferString(`{"format":"detailed"}`))
+	recPrev := httptest.NewRecorder()
+	handler.ServeHTTP(recPrev, reqPrev)
+	if recPrev.Code != http.StatusOK {
+		t.Fatalf("expected 200 from morning-brief/preview, got %d body=%s", recPrev.Code, recPrev.Body.String())
+	}
+	var prevResp struct {
+		Title      string `json:"title"`
+		Body       string `json:"body"`
+		HasContent bool   `json:"has_content"`
+	}
+	if err := json.Unmarshal(recPrev.Body.Bytes(), &prevResp); err != nil {
+		t.Fatal(err)
+	}
+	if !prevResp.HasContent || prevResp.Title == "" || prevResp.Body == "" {
+		t.Fatalf("expected non-empty morning brief preview, got %+v", prevResp)
+	}
+
+	reqSend := httptest.NewRequest(http.MethodPost, "/api/v1/alerts/morning-brief", nil)
+	recSend := httptest.NewRecorder()
+	handler.ServeHTTP(recSend, reqSend)
+	if recSend.Code != http.StatusOK {
+		t.Fatalf("expected 200 from morning-brief send, got %d body=%s", recSend.Code, recSend.Body.String())
+	}
 }

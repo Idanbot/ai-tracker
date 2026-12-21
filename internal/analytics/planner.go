@@ -23,6 +23,7 @@ type PlanInput struct {
 	TargetRemainingPct      float64 // default 5.0
 	UnderuseLeadHours       int     // default 48
 	UnderuseMinRemainingPct float64 // default 25.0
+	PctWeeklyPerCodingHour  float64 // optional observed active-coding weekly burn rate
 	ActiveHours             config.HoursWindow
 	Location                *time.Location
 }
@@ -38,11 +39,91 @@ type WeeklyPlan struct {
 	ConfidenceLabel       string  `json:"confidence_label"`
 	Exact5hBlocksNeeded   float64 `json:"exact_5h_blocks_needed"`
 	Full5hResetsNeeded    int     `json:"full_5h_resets_needed"`
+	SpanHoursNeeded       float64 `json:"span_hours_needed"`
+	FullBlockSpanHours    float64 `json:"full_block_span_hours"`
+	EstCodingHoursNeeded  float64 `json:"est_coding_hours_needed,omitempty"`
 	Realistic5hBlocksFit  int     `json:"realistic_5h_blocks_fit"`
 	HoursUntilWeeklyReset float64 `json:"hours_until_weekly_reset"`
 	UnderutilizationRisk  bool    `json:"underutilization_risk"`
 	StartClockNudge       bool    `json:"start_clock_nudge"`
 	StatusMessage         string  `json:"status_message"`
+}
+
+// MonthlyPlanInput contains inputs for estimating weekly chunks needed to exhaust a monthly allowance.
+type MonthlyPlanInput struct {
+	Now                     time.Time
+	CurrentMonthlyUsedPct   float64
+	MonthlyResetAt          *time.Time
+	WeeklyResetAt           *time.Time
+	WeeklyShareOfMonthlyPct float64 // e.g., 50 for OpenCode Go; falls back to 25 if <= 0
+	TargetRemainingPct      float64 // default 5.0
+	PctMonthlyPerCodingHour float64 // optional active-coding monthly burn rate
+}
+
+// MonthlyPlan summarizes weekly chunks, week/day span, and coding hours needed to empty a monthly quota.
+type MonthlyPlan struct {
+	RemainingMonthlyPct     float64 `json:"remaining_monthly_pct"`
+	TargetRemainingPct      float64 `json:"target_remaining_pct"`
+	PctToBurn               float64 `json:"pct_to_burn"`
+	MonthlyPctPerWeekly     float64 `json:"monthly_pct_per_weekly"`
+	ExactWeeklyChunksNeeded float64 `json:"exact_weekly_chunks_needed"`
+	FullWeeklyChunksNeeded  int     `json:"full_weekly_chunks_needed"`
+	SpanDaysNeeded          float64 `json:"span_days_needed"`
+	SpanFullWeeks           int     `json:"span_full_weeks"`
+	SpanRemainderDays       int     `json:"span_remainder_days"`
+	EstCodingHoursNeeded    float64 `json:"est_coding_hours_needed,omitempty"`
+	WeeklyCyclesFit         int     `json:"weekly_cycles_fit"`
+	HoursUntilMonthlyReset  float64 `json:"hours_until_monthly_reset"`
+}
+
+// EstimateMonthlyPlan estimates how many weekly chunks (and week+day span) are needed to drive
+// remaining monthly quota under TargetRemainingPct.
+func EstimateMonthlyPlan(in MonthlyPlanInput) MonthlyPlan {
+	target := in.TargetRemainingPct
+	if target < 0 {
+		target = 5
+	}
+	perWeekly := in.WeeklyShareOfMonthlyPct
+	if perWeekly <= 0 {
+		perWeekly = 25.0
+	}
+	rem := clamp(100.0-in.CurrentMonthlyUsedPct, 0, 100)
+	pctToBurn := math.Max(0, rem-target)
+
+	var hoursLeft float64
+	if in.MonthlyResetAt != nil && in.MonthlyResetAt.Year() > 1971 && in.MonthlyResetAt.After(in.Now) {
+		hoursLeft = in.MonthlyResetAt.Sub(in.Now).Hours()
+	}
+
+	plan := MonthlyPlan{
+		RemainingMonthlyPct:    rem,
+		TargetRemainingPct:     target,
+		PctToBurn:              pctToBurn,
+		MonthlyPctPerWeekly:    perWeekly,
+		HoursUntilMonthlyReset: hoursLeft,
+	}
+	if pctToBurn > 0 {
+		plan.ExactWeeklyChunksNeeded = pctToBurn / perWeekly
+		plan.FullWeeklyChunksNeeded = int(math.Ceil(plan.ExactWeeklyChunksNeeded))
+		plan.SpanDaysNeeded = plan.ExactWeeklyChunksNeeded * 7.0
+		plan.SpanFullWeeks = int(math.Floor(plan.SpanDaysNeeded / 7.0))
+		plan.SpanRemainderDays = int(math.Round(plan.SpanDaysNeeded - float64(plan.SpanFullWeeks)*7.0))
+		if plan.SpanRemainderDays >= 7 {
+			plan.SpanFullWeeks++
+			plan.SpanRemainderDays = 0
+		}
+		if in.PctMonthlyPerCodingHour > 0 {
+			plan.EstCodingHoursNeeded = pctToBurn / in.PctMonthlyPerCodingHour
+		}
+	}
+	if hoursLeft > 0 {
+		if in.WeeklyResetAt != nil && in.WeeklyResetAt.Year() > 1971 && in.WeeklyResetAt.After(in.Now) && in.WeeklyResetAt.Before(*in.MonthlyResetAt) {
+			plan.WeeklyCyclesFit = 1 + int(math.Ceil(in.MonthlyResetAt.Sub(*in.WeeklyResetAt).Hours()/168.0))
+		} else {
+			plan.WeeklyCyclesFit = int(math.Ceil(hoursLeft / 168.0))
+		}
+	}
+	return plan
 }
 
 // EstimateWeeklyPlan computes the 5-hour reset plan to drive remaining weekly quota under TargetRemainingPct.
@@ -105,8 +186,13 @@ func EstimateWeeklyPlan(in PlanInput) WeeklyPlan {
 	}
 	plan.LearnedWeeklyPctPer5h = per5h
 	plan.Exact5hBlocksNeeded = pctToBurn / per5h
+	plan.SpanHoursNeeded = plan.Exact5hBlocksNeeded * 5.0
 	if pctToBurn > 0 {
 		plan.Full5hResetsNeeded = int(math.Ceil(plan.Exact5hBlocksNeeded))
+		plan.FullBlockSpanHours = float64(plan.Full5hResetsNeeded) * 5.0
+		if in.PctWeeklyPerCodingHour > 0 {
+			plan.EstCodingHoursNeeded = pctToBurn / in.PctWeeklyPerCodingHour
+		}
 	}
 
 	if in.WeeklyResetAt != nil && in.WeeklyResetAt.Year() > 1971 && in.WeeklyResetAt.After(in.Now) {

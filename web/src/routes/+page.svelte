@@ -183,6 +183,9 @@
 				rs.providers[key].poll_interval_minutes = 0;
 			}
 		}
+		if (rs.alerts.morning_brief && !Array.isArray(rs.alerts.morning_brief.providers)) {
+			rs.alerts.morning_brief.providers = [];
+		}
 		return rs;
 	}
 
@@ -403,6 +406,16 @@
 			await loadDashboard(rangeDays);
 		} catch (e) {
 			flash(`Test alert error: ${e instanceof Error ? e.message : String(e)}`, true);
+		}
+	}
+
+	async function sendMorningBrief() {
+		try {
+			const body = await api.sendMorningBrief();
+			flash(`Morning brief status: ${body.status ?? 'ok'}.`);
+			await loadDashboard(rangeDays);
+		} catch (e) {
+			flash(`Morning brief error: ${e instanceof Error ? e.message : String(e)}`, true);
 		}
 	}
 
@@ -650,6 +663,7 @@
 				alerts={dashboard?.alerts ?? []}
 				{nowMs}
 				onSendTestAlert={() => void sendTestAlert()}
+				onSendMorningBrief={() => void sendMorningBrief()}
 				onRetryAuth={(p) => void retryAuth(p)}
 				onPoll={(p) => void triggerPoll(p)}
 				onOpenAllLogs={() => openLogsModal('all', 'all')}
@@ -664,6 +678,7 @@
 				unpricedModels={dashboard?.unpriced_observed_models ?? []}
 				saving={savingSettings}
 				onSave={saveSettings}
+				onSendMorningBrief={() => void sendMorningBrief()}
 				onAddPricingRow={addPricingRow}
 				onRemovePricingRow={removePricingRow}
 				bind:newPriceProvider

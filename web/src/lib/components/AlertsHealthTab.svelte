@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Bell } from '@lucide/svelte';
+	import { Bell, Sunrise } from '@lucide/svelte';
 	import Badge from '$lib/components/ui/badge/Badge.svelte';
 	import Button from '$lib/components/ui/button/Button.svelte';
 	import Card from '$lib/components/ui/card/Card.svelte';
@@ -12,6 +12,7 @@
 		alerts: AlertRecord[];
 		nowMs: number;
 		onSendTestAlert: () => void;
+		onSendMorningBrief: () => void;
 		onRetryAuth: (provider: string) => void;
 		onPoll: (provider: string) => void;
 		onOpenAllLogs: () => void;
@@ -25,6 +26,7 @@
 		alerts,
 		nowMs,
 		onSendTestAlert,
+		onSendMorningBrief,
 		onRetryAuth,
 		onPoll,
 		onOpenAllLogs,
@@ -43,10 +45,16 @@
 				Auth circuit breakers, schema drift checks, and daily CLI version status.
 			</p>
 		</div>
-		<Button variant="secondary" size="sm" onclick={onSendTestAlert}>
-			<Bell class="h-3.5 w-3.5" aria-hidden="true" />
-			Send Test Telegram Alert
-		</Button>
+		<div class="flex flex-wrap items-center gap-2">
+			<Button variant="outline" size="sm" onclick={onSendMorningBrief}>
+				<Sunrise class="h-3.5 w-3.5" aria-hidden="true" />
+				Send Morning Brief
+			</Button>
+			<Button variant="secondary" size="sm" onclick={onSendTestAlert}>
+				<Bell class="h-3.5 w-3.5" aria-hidden="true" />
+				Send Test Telegram Alert
+			</Button>
+		</div>
 	</div>
 
 	<Card class="overflow-hidden">

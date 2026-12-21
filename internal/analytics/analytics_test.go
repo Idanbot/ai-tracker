@@ -356,3 +356,60 @@ func TestResetDetectionAndBucketIsolation(t *testing.T) {
 		t.Fatal("expected StartClockNudge=true when weekly reset <= 72h")
 	}
 }
+
+func TestMonthlyPlanAndProviderBurnRates(t *testing.T) {
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	events := []store.UsageEvent{
+		{Provider: "codex", ClientApp: "cli", HostID: "t14", TS: now, DurationMS: 600_000, Estimated5hPct: 25, EstimatedWeeklyPct: 5},
+		{Provider: "codex", ClientApp: "cli", HostID: "t14", TS: now.Add(10 * time.Minute), DurationMS: 600_000, Estimated5hPct: 25, EstimatedWeeklyPct: 5},
+		{Provider: "codex", ClientApp: "cli", HostID: "t14", TS: now.Add(20 * time.Minute), DurationMS: 600_000, Estimated5hPct: 25, EstimatedWeeklyPct: 5},
+	}
+	rates := ComputeProviderCodingBurnRates(events)
+	r := rates["codex"]
+	if math.Abs(r.ActiveHours-0.5) > 0.01 || math.Abs(r.PctWeeklyPerHour-30) > 0.5 {
+		t.Fatalf("unexpected provider coding burn rate: %+v", r)
+	}
+
+	// WeeklyPlan exposes span hours & coding hours needed.
+	wReset := now.Add(48 * time.Hour)
+	wp := EstimateWeeklyPlan(PlanInput{
+		Now: now, Has5hWindow: true, HasWeeklyWindow: true,
+		CurrentWeeklyUsedPct: 35, WeeklyResetAt: &wReset,
+		LearnedWeeklyPctPer5h: 20, TargetRemainingPct: 5,
+		PctWeeklyPerCodingHour: r.PctWeeklyPerHour,
+		ActiveHours:            config.HoursWindow{StartHour: 9, EndHour: 24}, Location: time.UTC,
+	})
+	if wp.Full5hResetsNeeded != 3 || math.Abs(wp.SpanHoursNeeded-15) > 0.01 || math.Abs(wp.FullBlockSpanHours-15) > 0.01 || math.Abs(wp.EstCodingHoursNeeded-2.0) > 0.01 {
+		t.Fatalf("unexpected WeeklyPlan span/coding fields: %+v", wp)
+	}
+
+	// MonthlyPlan: OpenCode Go 2% used -> 93% to burn @ 50%/week = 1.86 wks -> 13.02d -> 1w + 6d.
+	mReset := now.Add(15 * 24 * time.Hour)
+	wNext := now.Add(6 * 24 * time.Hour)
+	mp := EstimateMonthlyPlan(MonthlyPlanInput{
+		Now: now, CurrentMonthlyUsedPct: 2, MonthlyResetAt: &mReset, WeeklyResetAt: &wNext,
+		WeeklyShareOfMonthlyPct: 50, TargetRemainingPct: 5, PctMonthlyPerCodingHour: 3.1,
+	})
+	if mp.FullWeeklyChunksNeeded != 2 || mp.SpanFullWeeks != 1 || mp.SpanRemainderDays != 6 {
+		t.Fatalf("expected 2 chunks / 1w+6d, got %+v", mp)
+	}
+	if mp.WeeklyCyclesFit != 3 || math.Abs(mp.EstCodingHoursNeeded-30.0) > 0.1 {
+		t.Fatalf("expected 3 cycles fit and ~30h coding, got %+v", mp)
+	}
+
+	// Rollover edge: 1.98 wks -> 13.86d -> rounds remainder 7 -> 2w + 0d.
+	mpRoll := EstimateMonthlyPlan(MonthlyPlanInput{
+		Now: now, CurrentMonthlyUsedPct: 0, WeeklyShareOfMonthlyPct: 50, TargetRemainingPct: 1,
+	})
+	if mpRoll.SpanFullWeeks != 2 || mpRoll.SpanRemainderDays != 0 {
+		t.Fatalf("expected 2w+0d rollover, got %+v", mpRoll)
+	}
+
+	// 1w + 1d case: 57.1% to burn @ 50%/week = 1.142 wks -> 8d -> 1w + 1d.
+	mpOneDay := EstimateMonthlyPlan(MonthlyPlanInput{
+		Now: now, CurrentMonthlyUsedPct: 37.9, WeeklyShareOfMonthlyPct: 50, TargetRemainingPct: 5,
+	})
+	if mpOneDay.SpanFullWeeks != 1 || mpOneDay.SpanRemainderDays != 1 {
+		t.Fatalf("expected 1w+1d, got %+v", mpOneDay)
+	}
+}

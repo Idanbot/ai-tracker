@@ -794,6 +794,21 @@ func (s *Store) ListPendingAlerts(statuses ...string) ([]AlertRecord, error) {
 	return scanAlerts(rows)
 }
 
+// HasAlertDedupeKey reports whether an alert with the given dedupe key already exists.
+func (s *Store) HasAlertDedupeKey(dedupeKey string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var one int
+	err := s.db.QueryRow(`SELECT 1 FROM alerts_log WHERE dedupe_key = ? LIMIT 1`, dedupeKey).Scan(&one)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // LastAlertTime returns the latest sent/queued timestamp matching (provider, bucketGroup, rule).
 // Legacy rows with empty bucket_group match any bucketGroup query.
 func (s *Store) LastAlertTime(provider, bucketGroup, rule string) (*time.Time, error) {

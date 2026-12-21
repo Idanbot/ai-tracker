@@ -1,18 +1,20 @@
 <script lang="ts">
-	import { Plus, Trash2 } from '@lucide/svelte';
+	import { Plus, RefreshCw, Send, Trash2 } from '@lucide/svelte';
+	import { api } from '$lib/api';
 	import Button from '$lib/components/ui/button/Button.svelte';
 	import Card from '$lib/components/ui/card/Card.svelte';
 	import Input from '$lib/components/ui/input/Input.svelte';
 	import Label from '$lib/components/ui/label/Label.svelte';
 	import Select from '$lib/components/ui/select/Select.svelte';
 	import Switch from '$lib/components/ui/switch/Switch.svelte';
-	import type { RuntimeSettings, UnpricedModel } from '$lib/types';
+	import type { MorningBriefPreview, RuntimeSettings, UnpricedModel } from '$lib/types';
 
 	interface Props {
 		settings: RuntimeSettings | null;
 		unpricedModels: UnpricedModel[];
 		saving: boolean;
 		onSave: (e: SubmitEvent) => void;
+		onSendMorningBrief: () => void;
 		onAddPricingRow: (provider?: string, model?: string) => void;
 		onRemovePricingRow: (idx: number) => void;
 		newPriceProvider: string;
@@ -27,6 +29,7 @@
 		unpricedModels,
 		saving,
 		onSave,
+		onSendMorningBrief,
 		onAddPricingRow,
 		onRemovePricingRow,
 		newPriceProvider = $bindable('opencode'),
@@ -35,6 +38,48 @@
 		newPriceCached = $bindable('0.1'),
 		newPriceOut = $bindable('2.0')
 	}: Props = $props();
+
+	let briefPreview = $state<MorningBriefPreview | null>(null);
+	let briefPreviewLoading = $state(false);
+	let briefPreviewError = $state('');
+
+	async function refreshBriefPreview() {
+		if (!settings?.alerts?.morning_brief) return;
+		briefPreviewLoading = true;
+		briefPreviewError = '';
+		try {
+			briefPreview = await api.previewMorningBrief(settings.alerts.morning_brief);
+		} catch (e) {
+			briefPreviewError = e instanceof Error ? e.message : String(e);
+		} finally {
+			briefPreviewLoading = false;
+		}
+	}
+
+	$effect(() => {
+		const mb = settings?.alerts?.morning_brief;
+		if (!mb) return;
+		const key = JSON.stringify(mb);
+		const timer = window.setTimeout(() => {
+			if (key) void refreshBriefPreview();
+		}, 350);
+		return () => window.clearTimeout(timer);
+	});
+
+	function toggleBriefProvider(prov: string) {
+		if (!settings?.alerts?.morning_brief) return;
+		const cur = settings.alerts.morning_brief.providers ?? [];
+		if (cur.includes(prov)) {
+			settings.alerts.morning_brief.providers = cur.filter((p) => p !== prov);
+		} else {
+			settings.alerts.morning_brief.providers = [...cur, prov];
+		}
+	}
+
+	function clearBriefProviders() {
+		if (!settings?.alerts?.morning_brief) return;
+		settings.alerts.morning_brief.providers = [];
+	}
 
 	function applyAlertPreset(preset: 'minimal' | 'balanced' | 'verbose') {
 		if (!settings) return;
@@ -262,6 +307,131 @@
 						<Switch id="tog-silent-info" bind:checked={settings.alerts.silent_info_notifications} label="Silent info pushes" />
 						<Label for="tog-silent-info">Silent info pushes</Label>
 					</div>
+				</div>
+			</Card>
+
+			<Card class="space-y-4 p-5">
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<div class="flex items-center gap-3">
+						<Switch id="tog-mb-enabled" bind:checked={settings.alerts.morning_brief.enabled} label="Enable morning status summary" />
+						<div>
+							<h3 class="text-sm font-semibold text-foreground">Morning / Start-of-Active-Hours Summary</h3>
+							<p class="text-xs text-muted-foreground">
+								Grouped provider status sent when active hours start, with 5h→weekly blocks, weekly→monthly chunks, and active coding hours.
+							</p>
+						</div>
+					</div>
+					<div class="flex flex-wrap items-center gap-2">
+						<Button variant="outline" size="sm" onclick={() => void refreshBriefPreview()} disabled={briefPreviewLoading}>
+							<RefreshCw class="h-3.5 w-3.5 {briefPreviewLoading ? 'animate-spin' : ''}" aria-hidden="true" />
+							Refresh Preview
+						</Button>
+						<Button variant="secondary" size="sm" onclick={onSendMorningBrief}>
+							<Send class="h-3.5 w-3.5" aria-hidden="true" />
+							Send Now
+						</Button>
+					</div>
+				</div>
+
+				<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+					<div>
+						<Label for="mb-mode">Schedule</Label>
+						<Select id="mb-mode" name="mb-mode" bind:value={settings.alerts.morning_brief.schedule_mode} class="mt-1 w-full bg-card text-xs">
+							<option value="quiet_end">When quiet hours end</option>
+							<option value="custom_time">Custom time</option>
+						</Select>
+					</div>
+					<div>
+						<Label for="mb-time">Custom time (HH:MM)</Label>
+						<Input
+							id="mb-time"
+							placeholder="09:00"
+							bind:value={settings.alerts.morning_brief.custom_time}
+							disabled={settings.alerts.morning_brief.schedule_mode !== 'custom_time'}
+							class="mt-1"
+						/>
+					</div>
+					<div>
+						<Label for="mb-delay">Delay after trigger (min)</Label>
+						<Input id="mb-delay" type="number" min="0" max="180" bind:value={settings.alerts.morning_brief.delay_minutes} class="mt-1" />
+					</div>
+					<div>
+						<Label for="mb-format">Layout</Label>
+						<Select id="mb-format" name="mb-format" bind:value={settings.alerts.morning_brief.format} class="mt-1 w-full bg-card text-xs">
+							<option value="compact">Compact</option>
+							<option value="detailed">Detailed (progress bars)</option>
+						</Select>
+					</div>
+				</div>
+
+				<div class="grid gap-3 pt-1 sm:grid-cols-2 lg:grid-cols-4">
+					<div class="flex items-center gap-2.5">
+						<Switch id="mb-silent" bind:checked={settings.alerts.morning_brief.silent} label="Send morning brief silently" />
+						<Label for="mb-silent">Silent push</Label>
+					</div>
+					<div class="flex items-center gap-2.5">
+						<Switch id="mb-merge" bind:checked={settings.alerts.morning_brief.merge_overnight_alerts} label="Merge overnight alerts" />
+						<Label for="mb-merge">Merge overnight alerts</Label>
+					</div>
+					<div class="flex items-center gap-2.5">
+						<Switch id="mb-hide-idle" bind:checked={settings.alerts.morning_brief.hide_inactive_buckets} label="Hide unactivated 0% buckets" />
+						<Label for="mb-hide-idle">Hide unactivated 0% buckets</Label>
+					</div>
+					<div class="flex items-center gap-2.5">
+						<Switch id="mb-inc-5h" bind:checked={settings.alerts.morning_brief.include_5h} label="Include 5h window status" />
+						<Label for="mb-inc-5h">Show 5h status</Label>
+					</div>
+					<div class="flex items-center gap-2.5">
+						<Switch id="mb-inc-wk" bind:checked={settings.alerts.morning_brief.include_weekly_plan} label="Include weekly 5h-block plan" />
+						<Label for="mb-inc-wk">Weekly 5h-block plan</Label>
+					</div>
+					<div class="flex items-center gap-2.5">
+						<Switch id="mb-inc-mo" bind:checked={settings.alerts.morning_brief.include_monthly_plan} label="Include monthly weekly-chunk plan" />
+						<Label for="mb-inc-mo">Monthly weekly-chunk plan</Label>
+					</div>
+					<div class="flex items-center gap-2.5">
+						<Switch id="mb-inc-hrs" bind:checked={settings.alerts.morning_brief.include_work_hours} label="Include active coding hours estimate" />
+						<Label for="mb-inc-hrs">Active coding hours</Label>
+					</div>
+				</div>
+
+				<div class="space-y-2">
+					<span class="text-xs font-medium text-muted-foreground">Included Providers</span>
+					<div class="flex flex-wrap gap-2">
+						<button
+							type="button"
+							onclick={clearBriefProviders}
+							class="cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition {(settings.alerts.morning_brief.providers ?? []).length === 0 ? 'border-accent bg-accent text-accent-foreground' : 'border-border bg-surface text-muted-foreground hover:text-foreground'}"
+						>
+							All enabled
+						</button>
+						{#each Object.keys(settings.providers).filter((k) => settings?.providers[k].enabled) as key (key)}
+							<button
+								type="button"
+								onclick={() => toggleBriefProvider(key)}
+								class="cursor-pointer rounded-full border px-3 py-1 text-xs font-medium capitalize transition {(settings.alerts.morning_brief.providers ?? []).includes(key) ? 'border-accent bg-accent text-accent-foreground' : 'border-border bg-surface text-muted-foreground hover:text-foreground'}"
+							>
+								{settings.providers[key].display_name || key}
+							</button>
+						{/each}
+					</div>
+				</div>
+
+				<div class="space-y-1.5 rounded-xl border border-border bg-surface p-4">
+					<div class="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+						<span>Live Telegram Preview</span>
+						<span>{settings.alerts.morning_brief.silent ? 'silent push' : 'audible push'}</span>
+					</div>
+					{#if briefPreviewError}
+						<p class="text-xs text-danger-fg">{briefPreviewError}</p>
+					{:else if briefPreview?.has_content}
+						<div class="space-y-1 font-mono text-xs whitespace-pre-wrap text-foreground">
+							<div class="font-semibold">🌅 {briefPreview.title}</div>
+							<div class="text-muted-foreground">{briefPreview.body}</div>
+						</div>
+					{:else}
+						<p class="text-xs text-muted-foreground">No matching active provider snapshots to preview yet.</p>
+					{/if}
 				</div>
 			</Card>
 

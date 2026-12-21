@@ -316,6 +316,7 @@ func runAlertLoop(ctx context.Context, s *store.Store, eng *alerts.Engine, getCf
 		case <-ticker.C:
 			now := time.Now().UTC()
 			cfg := getCfg()
+			_, _ = eng.SendMorningBriefIfDue(ctx, now)
 			_, _ = eng.FlushQuietQueue(ctx, now)
 			snaps, _ := s.LatestQuotaSnapshots()
 			snaps = store.FilterAuthoritativeSnapshots(snaps)
