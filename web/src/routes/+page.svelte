@@ -14,6 +14,7 @@
 	import SettingsTab from '$lib/components/SettingsTab.svelte';
 	import Card from '$lib/components/ui/card/Card.svelte';
 	import WhatIfSimulator from '$lib/components/WhatIfSimulator.svelte';
+	import { countProviderLogIssues } from '$lib/selectors';
 	import { createThemeState, runViewTransition } from '$lib/theme.svelte';
 	import type {
 		ActivityLog,
@@ -21,6 +22,7 @@
 		BucketView,
 		ConnectedClient,
 		DashboardPayload,
+		LogCounts,
 		RangeID,
 		RuntimeSettings,
 		StaticChartsPayload,
@@ -91,8 +93,10 @@
 	let selectedAlert = $state<AlertRecord | null>(null);
 	let modalLogs = $state<ActivityLog[]>([]);
 	let modalLogsLoading = $state<boolean>(false);
+	let busyLogAction = $state<boolean>(false);
 	let logLevelFilter = $state<string>('all');
 	let logProviderFilter = $state<string>('all');
+	let logStatusFilter = $state<string>('all');
 
 	function flash(msg: string, isError = false) {
 		if (isError) {
@@ -236,14 +240,7 @@
 	}
 
 	function providerLogIssues(provider: string): { errors: number; warns: number } {
-		let errors = 0;
-		let warns = 0;
-		for (const lg of dashboard?.logs ?? []) {
-			if (lg.provider !== provider) continue;
-			if (lg.level === 'error') errors++;
-			else if (lg.level === 'warn') warns++;
-		}
-		return { errors, warns };
+		return countProviderLogIssues(dashboard?.logs ?? [], provider);
 	}
 
 	function providerLiveState(provider: string): 'polling' | 'error' | 'stale' | 'live' {
@@ -363,15 +360,138 @@
 		settings.model_pricing = settings.model_pricing.filter((_, i) => i !== idx);
 	}
 
+	function applyLogCounts(next?: LogCounts) {
+		if (next && dashboard) {
+			dashboard.log_counts = next;
+		}
+	}
+
 	async function loadModalLogs() {
 		modalLogsLoading = true;
 		try {
-			const res = await api.logs(logLevelFilter, logProviderFilter, 100);
+			const res = await api.logs(logLevelFilter, logProviderFilter, 100, logStatusFilter);
 			modalLogs = res.logs ?? [];
+			applyLogCounts(res.log_counts);
 		} catch (e) {
 			flash(`Failed to load logs: ${e instanceof Error ? e.message : String(e)}`, true);
 		} finally {
 			modalLogsLoading = false;
+		}
+	}
+
+	async function refreshAfterLogMutation() {
+		const jobs: Promise<unknown>[] = [loadDashboard(rangeDays)];
+		if (detailsDialog?.open && detailsMode === 'list') {
+			jobs.push(loadModalLogs());
+		}
+		await Promise.all(jobs);
+	}
+
+	function activeLogMutationFilter(): { level?: string; provider?: string } {
+		const opts: { level?: string; provider?: string } = {};
+		if (logLevelFilter === 'warn' || logLevelFilter === 'error') {
+			opts.level = logLevelFilter;
+		}
+		if (logProviderFilter !== 'all') {
+			opts.provider = logProviderFilter;
+		}
+		return opts;
+	}
+
+	async function acknowledgeLog(entry: ActivityLog) {
+		if (busyLogAction) return;
+		busyLogAction = true;
+		try {
+			const res = await api.acknowledgeLog(entry.id);
+			applyLogCounts(res.log_counts);
+			if (selectedLog?.id === entry.id) {
+				selectedLog = { ...selectedLog, acknowledged_at: new Date().toISOString() };
+			}
+			flash(`Acknowledged ${entry.provider} ${entry.level}.`);
+			await refreshAfterLogMutation();
+		} catch (e) {
+			flash(`Failed to acknowledge log: ${e instanceof Error ? e.message : String(e)}`, true);
+		} finally {
+			busyLogAction = false;
+		}
+	}
+
+	async function acknowledgeAllLogs() {
+		if (busyLogAction) return;
+		busyLogAction = true;
+		try {
+			const res = await api.acknowledgeLogs();
+			applyLogCounts(res.log_counts);
+			flash(`Acknowledged ${res.acknowledged} warning(s)/error(s).`);
+			await refreshAfterLogMutation();
+		} catch (e) {
+			flash(`Failed to acknowledge logs: ${e instanceof Error ? e.message : String(e)}`, true);
+		} finally {
+			busyLogAction = false;
+		}
+	}
+
+	async function acknowledgeFilteredLogs() {
+		if (busyLogAction) return;
+		busyLogAction = true;
+		try {
+			const res = await api.acknowledgeLogs(activeLogMutationFilter());
+			applyLogCounts(res.log_counts);
+			flash(`Acknowledged ${res.acknowledged} matching warning(s)/error(s).`);
+			await refreshAfterLogMutation();
+		} catch (e) {
+			flash(`Failed to acknowledge logs: ${e instanceof Error ? e.message : String(e)}`, true);
+		} finally {
+			busyLogAction = false;
+		}
+	}
+
+	async function deleteLog(entry: ActivityLog) {
+		if (busyLogAction) return;
+		busyLogAction = true;
+		try {
+			const res = await api.deleteLog(entry.id);
+			applyLogCounts(res.log_counts);
+			if (detailsMode === 'log' && selectedLog?.id === entry.id) {
+				selectedLog = null;
+				detailsDialog?.close();
+			}
+			flash(`Cleared ${entry.provider} ${entry.level}.`);
+			await refreshAfterLogMutation();
+		} catch (e) {
+			flash(`Failed to clear log: ${e instanceof Error ? e.message : String(e)}`, true);
+		} finally {
+			busyLogAction = false;
+		}
+	}
+
+	async function clearWarningsErrors() {
+		if (busyLogAction) return;
+		busyLogAction = true;
+		try {
+			const res = await api.clearLogs();
+			applyLogCounts(res.log_counts);
+			flash(`Cleared ${res.deleted} warning(s)/error(s).`);
+			await refreshAfterLogMutation();
+		} catch (e) {
+			flash(`Failed to clear warnings & errors: ${e instanceof Error ? e.message : String(e)}`, true);
+		} finally {
+			busyLogAction = false;
+		}
+	}
+
+	async function clearFilteredLogs() {
+		if (busyLogAction) return;
+		busyLogAction = true;
+		try {
+			const res = await api.clearLogs(activeLogMutationFilter());
+			applyLogCounts(res.log_counts);
+			flash(`Cleared ${res.deleted} matching warning(s)/error(s).`);
+			await refreshAfterLogMutation();
+		} catch (e) {
+			flash(`Failed to clear logs: ${e instanceof Error ? e.message : String(e)}`, true);
+		} finally {
+			busyLogAction = false;
 		}
 	}
 
@@ -381,6 +501,7 @@
 		selectedAlert = null;
 		logProviderFilter = provider;
 		logLevelFilter = level;
+		logStatusFilter = 'all';
 		detailsDialog?.showModal();
 		void loadModalLogs();
 	}
@@ -661,6 +782,8 @@
 				health={dashboard?.health ?? []}
 				logs={dashboard?.logs ?? []}
 				alerts={dashboard?.alerts ?? []}
+				logCounts={dashboard?.log_counts}
+				{busyLogAction}
 				{nowMs}
 				onSendTestAlert={() => void sendTestAlert()}
 				onSendMorningBrief={() => void sendMorningBrief()}
@@ -669,6 +792,9 @@
 				onOpenAllLogs={() => openLogsModal('all', 'all')}
 				onOpenLog={openLogDetails}
 				onOpenAlert={openAlertDetails}
+				onAcknowledgeLog={(lg) => void acknowledgeLog(lg)}
+				onAcknowledgeAllLogs={() => void acknowledgeAllLogs()}
+				onClearWarningsErrors={() => void clearWarningsErrors()}
 			/>
 		{/if}
 
@@ -730,8 +856,14 @@
 	{selectedAlert}
 	{modalLogs}
 	loading={modalLogsLoading}
+	{busyLogAction}
 	bind:levelFilter={logLevelFilter}
 	bind:providerFilter={logProviderFilter}
+	bind:statusFilter={logStatusFilter}
 	onReload={() => void loadModalLogs()}
 	onViewAll={() => openLogsModal('all', 'all')}
+	onAcknowledgeLog={(lg) => void acknowledgeLog(lg)}
+	onDeleteLog={(lg) => void deleteLog(lg)}
+	onAcknowledgeFiltered={() => void acknowledgeFilteredLogs()}
+	onClearFiltered={() => void clearFilteredLogs()}
 />

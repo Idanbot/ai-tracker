@@ -2,6 +2,7 @@ import type {
 	ActivityLog,
 	BillingSummary,
 	DashboardPayload,
+	LogCounts,
 	MorningBriefConfig,
 	MorningBriefPreview,
 	RangeID,
@@ -32,9 +33,40 @@ export const api = {
 	},
 	staticCharts: (signal?: AbortSignal) =>
 		fetchJSON<StaticChartsPayload>('/api/v1/static-charts', { signal }),
-	logs: (level: string, provider: string, limit = 100) => {
+	logs: (level: string, provider: string, limit = 100, status = 'all') => {
 		const params = new URLSearchParams({ limit: String(limit), level, provider });
-		return fetchJSON<{ logs: ActivityLog[] }>(`/api/v1/logs?${params.toString()}`);
+		if (status && status !== 'all') params.set('status', status);
+		return fetchJSON<{ logs: ActivityLog[]; log_counts?: LogCounts }>(
+			`/api/v1/logs?${params.toString()}`
+		);
+	},
+	acknowledgeLog: (id: number) =>
+		fetchJSON<{ acknowledged: number; log_counts?: LogCounts }>(`/api/v1/logs/${id}/acknowledge`, {
+			method: 'POST'
+		}),
+	acknowledgeLogs: (opts?: { level?: string; provider?: string }) =>
+		fetchJSON<{ acknowledged: number; log_counts?: LogCounts }>('/api/v1/logs/acknowledge', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(opts ?? {})
+		}),
+	deleteLog: (id: number) =>
+		fetchJSON<{ deleted: number; log_counts?: LogCounts }>(`/api/v1/logs/${id}`, {
+			method: 'DELETE'
+		}),
+	clearLogs: (opts?: { level?: string; provider?: string }) => {
+		const params = new URLSearchParams();
+		if (opts?.level && opts.level !== 'all' && opts.level !== 'issues') {
+			params.set('level', opts.level);
+		}
+		if (opts?.provider && opts.provider !== 'all') {
+			params.set('provider', opts.provider);
+		}
+		const qs = params.toString();
+		return fetchJSON<{ deleted: number; log_counts?: LogCounts }>(
+			`/api/v1/logs${qs ? `?${qs}` : ''}`,
+			{ method: 'DELETE' }
+		);
 	},
 	getSettings: () => fetchJSON<RuntimeSettings>('/api/v1/settings'),
 	saveSettings: (settings: RuntimeSettings) =>

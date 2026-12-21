@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -292,5 +294,92 @@ func TestStoreIdempotentUsageAndSnapshots(t *testing.T) {
 	lastLegacy, err := s.LastAlertTime("codex", "codex", "threshold_5h_warn")
 	if err != nil || lastLegacy == nil || lastLegacy.Unix() != now.Unix() {
 		t.Fatalf("expected legacy LastAlertTime=%v, got %v err=%v", now, lastLegacy, err)
+	}
+}
+
+func TestActivityLogAcknowledgeAndClear(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "logs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	if err := s.InsertActivityLog(ActivityLog{TS: now, Level: "info", Provider: "codex", Source: "poller", Summary: "poll ok"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertActivityLog(ActivityLog{TS: now.Add(time.Second), Level: "warn", Provider: "codex", Source: "poller", Summary: "codex warn"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertActivityLog(ActivityLog{TS: now.Add(2 * time.Second), Level: "error", Provider: "opencode", Source: "alerts", Summary: "opencode err"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertActivityLog(ActivityLog{TS: now.Add(3 * time.Second), Level: "warn", Provider: "opencode", Source: "hermes", Summary: "opencode warn"}); err != nil {
+		t.Fatal(err)
+	}
+
+	issues, err := s.ListActivityLogsFiltered(20, "issues", "", "unacknowledged")
+	if err != nil || len(issues) != 3 {
+		t.Fatalf("expected 3 unacknowledged issues, got %d err=%v", len(issues), err)
+	}
+	opencodeErr := issues[1]
+	if opencodeErr.Level != "error" || opencodeErr.Provider != "opencode" {
+		t.Fatalf("expected opencode error at index 1, got %+v", opencodeErr)
+	}
+
+	// Single acknowledge is idempotent and preserves first timestamp.
+	ack1 := now.Add(10 * time.Minute)
+	ack2 := now.Add(20 * time.Minute)
+	if err := s.AcknowledgeActivityLog(opencodeErr.ID, ack1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AcknowledgeActivityLog(opencodeErr.ID, ack2); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AcknowledgeActivityLog(99999, ack1); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected sql.ErrNoRows for unknown id, got %v", err)
+	}
+
+	acked, err := s.ListActivityLogsFiltered(20, "issues", "", "acknowledged")
+	if err != nil || len(acked) != 1 || acked[0].ID != opencodeErr.ID || acked[0].AcknowledgedAt == nil || acked[0].AcknowledgedAt.Unix() != ack1.Unix() {
+		t.Fatalf("unexpected acknowledged list: %+v err=%v", acked, err)
+	}
+
+	// Counts exclude acknowledged errors/warnings.
+	total, errs, warns, err := s.CountActivityLogsSince(now.Add(-time.Minute))
+	if err != nil || total != 4 || errs != 0 || warns != 2 {
+		t.Fatalf("unexpected counts after ack: total=%d errs=%d warns=%d err=%v", total, errs, warns, err)
+	}
+	uErr, uWarn, totalIssues, err := s.CountActivityLogIssues()
+	if err != nil || uErr != 0 || uWarn != 2 || totalIssues != 3 {
+		t.Fatalf("unexpected issue counts: uErr=%d uWarn=%d totalIssues=%d err=%v", uErr, uWarn, totalIssues, err)
+	}
+
+	// Bulk acknowledge filtered by provider skips info logs and leaves other providers untouched.
+	nAck, err := s.AcknowledgeActivityLogs("warn", "codex", ack2)
+	if err != nil || nAck != 1 {
+		t.Fatalf("expected 1 codex warn acknowledged, got %d err=%v", nAck, err)
+	}
+	uErr, uWarn, totalIssues, err = s.CountActivityLogIssues()
+	if err != nil || uErr != 0 || uWarn != 1 || totalIssues != 3 {
+		t.Fatalf("unexpected issue counts after bulk ack: uErr=%d uWarn=%d totalIssues=%d err=%v", uErr, uWarn, totalIssues, err)
+	}
+
+	// Delete single entry + sql.ErrNoRows for missing ID.
+	if err := s.DeleteActivityLog(opencodeErr.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteActivityLog(opencodeErr.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected sql.ErrNoRows deleting missing id, got %v", err)
+	}
+
+	// ClearActivityLogs deletes remaining warn/error rows while preserving info rows.
+	cleared, err := s.ClearActivityLogs("", "")
+	if err != nil || cleared != 2 {
+		t.Fatalf("expected 2 warning/error logs cleared, got %d err=%v", cleared, err)
+	}
+	remaining, err := s.ListActivityLogs(20, "", "")
+	if err != nil || len(remaining) != 1 || remaining[0].Level != "info" {
+		t.Fatalf("expected only info log remaining, got %+v err=%v", remaining, err)
 	}
 }

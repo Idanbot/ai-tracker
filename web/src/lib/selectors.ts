@@ -1,4 +1,4 @@
-import type { ModelRow, ModelSortKey, SortDir } from './types';
+import type { ActivityLog, ModelRow, ModelSortKey, SortDir } from './types';
 
 export interface ModelOption {
 	key: string;
@@ -119,4 +119,26 @@ export function findModelRow(
 	);
 	if (exact) return exact;
 	return rows.find((r) => modelKey(r.provider, r.model) === modelFilterKey) ?? rows[0];
+}
+
+export function isIssueLog(lg: ActivityLog): boolean {
+	return lg.level === 'error' || lg.level === 'warn';
+}
+
+export function isUnackedIssueLog(lg: ActivityLog): boolean {
+	return isIssueLog(lg) && !lg.acknowledged_at;
+}
+
+export function countProviderLogIssues(
+	logs: ActivityLog[],
+	provider: string
+): { errors: number; warns: number } {
+	let errors = 0;
+	let warns = 0;
+	for (const lg of logs) {
+		if (lg.provider !== provider || lg.acknowledged_at) continue;
+		if (lg.level === 'error') errors++;
+		else if (lg.level === 'warn') warns++;
+	}
+	return { errors, warns };
 }

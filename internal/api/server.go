@@ -3,7 +3,9 @@ package api
 import (
 	"compress/gzip"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -79,6 +81,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/v1/billing/plans/{id}", s.handleUpdateBillingPlan)
 	s.mux.HandleFunc("DELETE /api/v1/billing/plans/{id}", s.handleDeleteBillingPlan)
 	s.mux.HandleFunc("GET /api/v1/logs", s.handleLogs)
+	s.mux.HandleFunc("POST /api/v1/logs/acknowledge", s.handleAcknowledgeLogs)
+	s.mux.HandleFunc("POST /api/v1/logs/{id}/acknowledge", s.handleAcknowledgeLog)
+	s.mux.HandleFunc("DELETE /api/v1/logs", s.handleClearLogs)
+	s.mux.HandleFunc("DELETE /api/v1/logs/{id}", s.handleDeleteLog)
 	s.mux.HandleFunc("GET /api/v1/settings", s.handleGetSettings)
 	s.mux.HandleFunc("PUT /api/v1/settings", s.handlePutSettings)
 	s.mux.HandleFunc("POST /api/v1/calibrate", s.handleCalibrate)
@@ -225,6 +231,30 @@ func (s *Server) persistBatch(batch ingest.BatchResult) (int, error) {
 	return inserted, nil
 }
 
+func (s *Server) buildLogCounts(now time.Time) map[string]int {
+	logTotal, logErrs, logWarns, _ := s.store.CountActivityLogsSince(now.Add(-24 * time.Hour))
+	unackedErrs, unackedWarns, issuesTotal, _ := s.store.CountActivityLogIssues()
+	return map[string]int{
+		"total":                   logTotal,
+		"errors_24h":              logErrs,
+		"warnings_24h":            logWarns,
+		"unacknowledged_errors":   unackedErrs,
+		"unacknowledged_warnings": unackedWarns,
+		"issues_total":            issuesTotal,
+	}
+}
+
+func normalizeIssueLevel(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "all", "issues":
+		return "", true
+	case "warn", "error":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
+}
+
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	limit := 100
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
@@ -240,7 +270,11 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	if provider == "all" {
 		provider = ""
 	}
-	logs, err := s.store.ListActivityLogs(limit, level, provider)
+	status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
+	if status == "all" {
+		status = ""
+	}
+	logs, err := s.store.ListActivityLogsFiltered(limit, level, provider, status)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -248,7 +282,104 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	if logs == nil {
 		logs = []store.ActivityLog{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"logs":       logs,
+		"log_counts": s.buildLogCounts(time.Now().UTC()),
+	})
+}
+
+func (s *Server) handleAcknowledgeLog(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid log id"})
+		return
+	}
+	now := time.Now().UTC()
+	if err := s.store.AcknowledgeActivityLog(id, now); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "log not found"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"acknowledged": 1,
+		"log_counts":   s.buildLogCounts(now),
+	})
+}
+
+func (s *Server) handleAcknowledgeLogs(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Level    string `json:"level"`
+		Provider string `json:"provider"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+			return
+		}
+	}
+	level, ok := normalizeIssueLevel(req.Level)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid level; expected warn, error, issues, or all"})
+		return
+	}
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	if provider == "all" {
+		provider = ""
+	}
+	now := time.Now().UTC()
+	n, err := s.store.AcknowledgeActivityLogs(level, provider, now)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"acknowledged": n,
+		"log_counts":   s.buildLogCounts(now),
+	})
+}
+
+func (s *Server) handleDeleteLog(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid log id"})
+		return
+	}
+	if err := s.store.DeleteActivityLog(id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "log not found"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted":    1,
+		"log_counts": s.buildLogCounts(time.Now().UTC()),
+	})
+}
+
+func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
+	level, ok := normalizeIssueLevel(r.URL.Query().Get("level"))
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid level; expected warn, error, issues, or all"})
+		return
+	}
+	provider := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
+	if provider == "all" {
+		provider = ""
+	}
+	n, err := s.store.ClearActivityLogs(level, provider)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted":    n,
+		"log_counts": s.buildLogCounts(time.Now().UTC()),
+	})
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {

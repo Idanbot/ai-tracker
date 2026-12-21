@@ -370,7 +370,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	if recentLogs == nil {
 		recentLogs = []store.ActivityLog{}
 	}
-	logTotal, logErrs, logWarns, _ := s.store.CountActivityLogsSince(now.Add(-24 * time.Hour))
+	logCounts := s.buildLogCounts(now)
 
 	type unpricedModel struct {
 		Provider string `json:"provider"`
@@ -412,7 +412,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		"alerts":                   recentAlerts,
 		"connected_clients":        connectedClients,
 		"logs":                     recentLogs,
-		"log_counts":               map[string]int{"total": logTotal, "errors_24h": logErrs, "warnings_24h": logWarns},
+		"log_counts":               logCounts,
 		"unpriced_observed_models": unpriced,
 		"account_history":          accountHistory,
 		"billing_plans":            plans,

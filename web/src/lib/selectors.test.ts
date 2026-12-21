@@ -1,16 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
+	countProviderLogIssues,
 	effortsForFilter,
 	effortsForModel,
 	filterModelRows,
 	findModelRow,
+	isIssueLog,
+	isUnackedIssueLog,
 	modelKey,
 	paginateRows,
 	sortModelRows,
 	uniqueModels,
 	uniqueProviders
 } from './selectors';
-import type { ModelRow } from './types';
+import type { ActivityLog, ModelRow } from './types';
 
 function makeRow(
 	provider: string,
@@ -110,5 +113,72 @@ describe('model and effort selectors', () => {
 		const fallback = findModelRow(sample, 'codex|gpt-6.2-sol', 'xhigh');
 		expect(fallback?.model).toBe('gpt-6.2-sol');
 		expect(findModelRow([], '', '')).toBeNull();
+	});
+});
+
+describe('activity log issue selectors', () => {
+	const logs: ActivityLog[] = [
+		{
+			id: 1,
+			ts: '2026-12-21T10:00:00Z',
+			level: 'info',
+			provider: 'codex',
+			source: 'poller',
+			summary: 'ok',
+			details: ''
+		},
+		{
+			id: 2,
+			ts: '2026-12-21T10:01:00Z',
+			level: 'warn',
+			provider: 'codex',
+			source: 'poller',
+			summary: 'drift',
+			details: ''
+		},
+		{
+			id: 3,
+			ts: '2026-12-21T10:02:00Z',
+			level: 'error',
+			provider: 'codex',
+			source: 'alerts',
+			summary: 'old err',
+			details: '',
+			acknowledged_at: '2026-12-21T10:05:00Z'
+		},
+		{
+			id: 4,
+			ts: '2026-12-21T10:03:00Z',
+			level: 'error',
+			provider: 'opencode',
+			source: 'alerts',
+			summary: 'reset',
+			details: ''
+		},
+		{
+			id: 5,
+			ts: '2026-12-21T10:04:00Z',
+			level: 'warn',
+			provider: 'opencode',
+			source: 'hermes',
+			summary: 'acked warn',
+			details: '',
+			acknowledged_at: '2026-12-21T10:06:00Z'
+		}
+	];
+
+	it('classifies issue logs and excludes acknowledged entries', () => {
+		expect(isIssueLog(logs[0])).toBe(false);
+		expect(isIssueLog(logs[1])).toBe(true);
+		expect(isIssueLog(logs[2])).toBe(true);
+		expect(isUnackedIssueLog(logs[1])).toBe(true);
+		expect(isUnackedIssueLog(logs[2])).toBe(false);
+		expect(isUnackedIssueLog(logs[3])).toBe(true);
+	});
+
+	it('counts only unacknowledged errors and warnings per provider', () => {
+		expect(countProviderLogIssues(logs, 'codex')).toEqual({ errors: 0, warns: 1 });
+		expect(countProviderLogIssues(logs, 'opencode')).toEqual({ errors: 1, warns: 0 });
+		expect(countProviderLogIssues(logs, 'antigravity')).toEqual({ errors: 0, warns: 0 });
 	});
 });

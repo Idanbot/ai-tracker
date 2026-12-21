@@ -124,13 +124,14 @@ type SessionCount struct {
 
 // ActivityLog records structured runtime events, warnings, and errors for UI inspection.
 type ActivityLog struct {
-	ID       int64     `json:"id"`
-	TS       time.Time `json:"ts"`
-	Level    string    `json:"level"` // info | warn | error
-	Provider string    `json:"provider"`
-	Source   string    `json:"source"` // poller | hermes | ingest | alerts | calibrate | system
-	Summary  string    `json:"summary"`
-	Details  string    `json:"details"`
+	ID             int64      `json:"id"`
+	TS             time.Time  `json:"ts"`
+	Level          string     `json:"level"` // info | warn | error
+	Provider       string     `json:"provider"`
+	Source         string     `json:"source"` // poller | hermes | ingest | alerts | calibrate | system
+	Summary        string     `json:"summary"`
+	Details        string     `json:"details"`
+	AcknowledgedAt *time.Time `json:"acknowledged_at,omitempty"`
 }
 
 // ConnectedClient reports a client_app + host_id that has sent usage events recently.

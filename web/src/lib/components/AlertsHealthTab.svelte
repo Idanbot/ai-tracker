@@ -1,15 +1,18 @@
 <script lang="ts">
-	import { Bell, Sunrise } from '@lucide/svelte';
+	import { Bell, CheckCheck, Sunrise, Trash2 } from '@lucide/svelte';
 	import Badge from '$lib/components/ui/badge/Badge.svelte';
 	import Button from '$lib/components/ui/button/Button.svelte';
 	import Card from '$lib/components/ui/card/Card.svelte';
 	import { formatTimeAgo } from '$lib/format';
-	import type { ActivityLog, AlertRecord, ProviderHealth } from '$lib/types';
+	import { isIssueLog, isUnackedIssueLog } from '$lib/selectors';
+	import type { ActivityLog, AlertRecord, LogCounts, ProviderHealth } from '$lib/types';
 
 	interface Props {
 		health: ProviderHealth[];
 		logs: ActivityLog[];
 		alerts: AlertRecord[];
+		logCounts?: LogCounts;
+		busyLogAction?: boolean;
 		nowMs: number;
 		onSendTestAlert: () => void;
 		onSendMorningBrief: () => void;
@@ -18,12 +21,17 @@
 		onOpenAllLogs: () => void;
 		onOpenLog: (lg: ActivityLog) => void;
 		onOpenAlert: (a: AlertRecord) => void;
+		onAcknowledgeLog: (lg: ActivityLog) => void;
+		onAcknowledgeAllLogs: () => void;
+		onClearWarningsErrors: () => void;
 	}
 
 	let {
 		health,
 		logs,
 		alerts,
+		logCounts,
+		busyLogAction = false,
 		nowMs,
 		onSendTestAlert,
 		onSendMorningBrief,
@@ -31,8 +39,19 @@
 		onPoll,
 		onOpenAllLogs,
 		onOpenLog,
-		onOpenAlert
+		onOpenAlert,
+		onAcknowledgeLog,
+		onAcknowledgeAllLogs,
+		onClearWarningsErrors
 	}: Props = $props();
+
+	const unackedCount = $derived(
+		logCounts
+			? (logCounts.unacknowledged_errors ?? logCounts.errors_24h) +
+					(logCounts.unacknowledged_warnings ?? logCounts.warnings_24h)
+			: logs.filter(isUnackedIssueLog).length
+	);
+	const hasIssues = $derived((logCounts?.issues_total ?? 0) > 0 || logs.some(isIssueLog));
 </script>
 
 <section aria-labelledby="health-heading" class="space-y-4">
@@ -121,9 +140,23 @@
 				Structured runtime logs across pollers, Hermes ingest, calibration, and alert delivery.
 			</p>
 		</div>
-		<Button variant="outline" size="sm" onclick={onOpenAllLogs}>
-			Show all logs &amp; errors
-		</Button>
+		<div class="flex flex-wrap items-center gap-2">
+			{#if unackedCount > 0}
+				<Button variant="secondary" size="sm" disabled={busyLogAction} onclick={onAcknowledgeAllLogs}>
+					<CheckCheck class="h-3.5 w-3.5" aria-hidden="true" />
+					Acknowledge all ({unackedCount})
+				</Button>
+			{/if}
+			{#if hasIssues}
+				<Button variant="outline" size="sm" disabled={busyLogAction} onclick={onClearWarningsErrors}>
+					<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+					Clear warnings &amp; errors
+				</Button>
+			{/if}
+			<Button variant="outline" size="sm" onclick={onOpenAllLogs}>
+				Show all logs &amp; errors
+			</Button>
+		</div>
 	</div>
 	<Card class="overflow-hidden">
 		<div class="overflow-x-auto">
@@ -135,22 +168,27 @@
 						<th scope="col" class="px-3 py-3 font-medium">Source</th>
 						<th scope="col" class="px-3 py-3 font-medium">Summary</th>
 						<th scope="col" class="px-3 py-3 text-right font-medium">Time</th>
-						<th scope="col" class="px-4 py-3 text-right font-medium">Details</th>
+						<th scope="col" class="px-4 py-3 text-right font-medium">Actions</th>
 					</tr>
 				</thead>
 				<tbody class="divide-y divide-border">
 					{#each logs as lg (lg.id)}
-						<tr class="hover-row">
+						<tr class={`hover-row ${lg.acknowledged_at ? 'opacity-70' : ''}`}>
 							<td class="px-4 py-3">
-								<Badge
-									variant={lg.level === 'error'
-										? 'danger'
-										: lg.level === 'warn'
-											? 'warning'
-											: 'info'}
-								>
-									{lg.level.toUpperCase()}
-								</Badge>
+								<div class="flex flex-wrap items-center gap-1.5">
+									<Badge
+										variant={lg.level === 'error'
+											? 'danger'
+											: lg.level === 'warn'
+												? 'warning'
+												: 'info'}
+									>
+										{lg.level.toUpperCase()}
+									</Badge>
+									{#if lg.acknowledged_at}
+										<Badge variant="outline">Ack</Badge>
+									{/if}
+								</div>
 							</td>
 							<td class="px-3 py-3 text-muted-foreground">
 								<span class="capitalize text-foreground">{lg.provider}</span> · {lg.source}
@@ -160,9 +198,27 @@
 								{formatTimeAgo(lg.ts, nowMs)}
 							</td>
 							<td class="px-4 py-3 text-right">
-								<Button variant="outline" size="sm" onclick={() => onOpenLog(lg)}>
-									Show more
-								</Button>
+								<div class="flex items-center justify-end gap-1.5">
+									{#if isUnackedIssueLog(lg)}
+										<Button
+											variant="secondary"
+											size="sm"
+											disabled={busyLogAction}
+											aria-label={`Acknowledge ${lg.provider} ${lg.level}: ${lg.summary}`}
+											onclick={() => onAcknowledgeLog(lg)}
+										>
+											Acknowledge
+										</Button>
+									{/if}
+									<Button
+										variant="outline"
+										size="sm"
+										aria-label={`Show more details for ${lg.summary}`}
+										onclick={() => onOpenLog(lg)}
+									>
+										Show more
+									</Button>
+								</div>
 							</td>
 						</tr>
 					{:else}

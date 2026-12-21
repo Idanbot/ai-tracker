@@ -145,6 +145,7 @@ export interface ActivityLog {
 	source: string;
 	summary: string;
 	details: string;
+	acknowledged_at?: string;
 }
 
 export interface ConnectedClient {
@@ -160,6 +161,9 @@ export interface LogCounts {
 	total: number;
 	errors_24h: number;
 	warnings_24h: number;
+	unacknowledged_errors?: number;
+	unacknowledged_warnings?: number;
+	issues_total?: number;
 }
 
 export interface UnpricedModel {

@@ -188,7 +188,8 @@ func (s *Store) migrate() error {
 			provider TEXT NOT NULL DEFAULT 'system',
 			source TEXT NOT NULL DEFAULT 'system',
 			summary TEXT NOT NULL,
-			details TEXT NOT NULL DEFAULT ''
+			details TEXT NOT NULL DEFAULT '',
+			acknowledged_at INTEGER
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_activity_logs_ts ON activity_logs(ts DESC, id DESC);`,
 
@@ -234,6 +235,7 @@ func (s *Store) migrate() error {
 		`ALTER TABLE quota_snapshots ADD COLUMN reset_credits_summary TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE alerts_log ADD COLUMN bucket_group TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE alerts_log ADD COLUMN hold_until INTEGER;`,
+		`ALTER TABLE activity_logs ADD COLUMN acknowledged_at INTEGER;`,
 	} {
 		_, _ = s.db.Exec(alter)
 	}
@@ -920,9 +922,9 @@ func (s *Store) InsertActivityLog(l ActivityLog) error {
 		l.Source = "system"
 	}
 	if _, err := s.db.Exec(`
-		INSERT INTO activity_logs (ts, level, provider, source, summary, details)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		l.TS.UTC().Unix(), l.Level, l.Provider, l.Source, l.Summary, l.Details); err != nil {
+		INSERT INTO activity_logs (ts, level, provider, source, summary, details, acknowledged_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		l.TS.UTC().Unix(), l.Level, l.Provider, l.Source, l.Summary, l.Details, timePtrUnix(l.AcknowledgedAt)); err != nil {
 		return err
 	}
 	_, err := s.db.Exec(`
@@ -933,17 +935,59 @@ func (s *Store) InsertActivityLog(l ActivityLog) error {
 
 // ListActivityLogs returns recent activity logs filtered optionally by level and provider.
 func (s *Store) ListActivityLogs(limit int, level, provider string) ([]ActivityLog, error) {
+	return s.ListActivityLogsFiltered(limit, level, provider, "")
+}
+
+// ListActivityLogsFiltered returns recent activity logs filtered optionally by level ("info"|"warn"|"error"|"issues"),
+// provider, and acknowledgement status ("unacknowledged"|"acknowledged").
+func (s *Store) ListActivityLogsFiltered(limit int, level, provider, status string) ([]ActivityLog, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.db.Query(`
-		SELECT id, ts, level, provider, source, summary, details
-		FROM activity_logs
-		WHERE (? = '' OR level = ?) AND (? = '' OR provider = ?)
-		ORDER BY ts DESC, id DESC LIMIT ?`,
-		level, level, provider, provider, limit)
+	level = strings.ToLower(strings.TrimSpace(level))
+	if level == "all" {
+		level = ""
+	}
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "all" {
+		provider = ""
+	}
+	status = strings.ToLower(strings.TrimSpace(status))
+	if status == "all" {
+		status = ""
+	}
+
+	var conds []string
+	var args []any
+	switch level {
+	case "":
+	case "issues":
+		conds = append(conds, "level IN ('warn', 'error')")
+	default:
+		conds = append(conds, "level = ?")
+		args = append(args, level)
+	}
+	if provider != "" {
+		conds = append(conds, "provider = ?")
+		args = append(args, provider)
+	}
+	switch status {
+	case "unacknowledged":
+		conds = append(conds, "acknowledged_at IS NULL")
+	case "acknowledged":
+		conds = append(conds, "acknowledged_at IS NOT NULL")
+	}
+
+	query := `SELECT id, ts, level, provider, source, summary, details, acknowledged_at FROM activity_logs`
+	if len(conds) > 0 {
+		query += " WHERE " + strings.Join(conds, " AND ")
+	}
+	query += " ORDER BY ts DESC, id DESC LIMIT ?"
+	args = append(args, limit)
+
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -952,27 +996,138 @@ func (s *Store) ListActivityLogs(limit int, level, provider string) ([]ActivityL
 	for rows.Next() {
 		var l ActivityLog
 		var ts int64
-		if err := rows.Scan(&l.ID, &ts, &l.Level, &l.Provider, &l.Source, &l.Summary, &l.Details); err != nil {
+		var acked sql.NullInt64
+		if err := rows.Scan(&l.ID, &ts, &l.Level, &l.Provider, &l.Source, &l.Summary, &l.Details, &acked); err != nil {
 			return nil, err
 		}
 		l.TS = time.Unix(ts, 0).UTC()
+		l.AcknowledgedAt = nullIntToTimePtr(acked)
 		out = append(out, l)
 	}
 	return out, rows.Err()
 }
 
-// CountActivityLogsSince returns total, error, and warning counts since the given timestamp.
+// CountActivityLogsSince returns total, unacknowledged error, and unacknowledged warning counts since the given timestamp.
 func (s *Store) CountActivityLogsSince(since time.Time) (total, errs, warns int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err = s.db.QueryRow(`
 		SELECT
 			COUNT(*),
-			COALESCE(SUM(CASE WHEN level = 'error' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN level = 'warn' THEN 1 ELSE 0 END), 0)
+			COALESCE(SUM(CASE WHEN level = 'error' AND acknowledged_at IS NULL THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN level = 'warn' AND acknowledged_at IS NULL THEN 1 ELSE 0 END), 0)
 		FROM activity_logs
 		WHERE ts >= ?`, since.UTC().Unix()).Scan(&total, &errs, &warns)
 	return total, errs, warns, err
+}
+
+// CountActivityLogIssues returns unacknowledged error, unacknowledged warning, and total warning/error counts across all activity logs.
+func (s *Store) CountActivityLogIssues() (unackedErrs, unackedWarns, totalIssues int, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err = s.db.QueryRow(`
+		SELECT
+			COALESCE(SUM(CASE WHEN level = 'error' AND acknowledged_at IS NULL THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN level = 'warn' AND acknowledged_at IS NULL THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN level IN ('warn', 'error') THEN 1 ELSE 0 END), 0)
+		FROM activity_logs`).Scan(&unackedErrs, &unackedWarns, &totalIssues)
+	return unackedErrs, unackedWarns, totalIssues, err
+}
+
+// AcknowledgeActivityLog marks a single activity log entry as acknowledged without overwriting an existing timestamp.
+func (s *Store) AcknowledgeActivityLog(id int64, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	res, err := s.db.Exec(`
+		UPDATE activity_logs
+		SET acknowledged_at = COALESCE(acknowledged_at, ?)
+		WHERE id = ?`, now.UTC().Unix(), id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// AcknowledgeActivityLogs marks matching unacknowledged warning/error logs as acknowledged.
+func (s *Store) AcknowledgeActivityLogs(level, provider string, now time.Time) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	level = strings.ToLower(strings.TrimSpace(level))
+	if level == "all" || level == "issues" {
+		level = ""
+	}
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "all" {
+		provider = ""
+	}
+	res, err := s.db.Exec(`
+		UPDATE activity_logs
+		SET acknowledged_at = ?
+		WHERE acknowledged_at IS NULL
+		  AND level IN ('warn', 'error')
+		  AND (? = '' OR level = ?)
+		  AND (? = '' OR provider = ?)`,
+		now.UTC().Unix(), level, level, provider, provider)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// DeleteActivityLog permanently deletes a single activity log entry by ID.
+func (s *Store) DeleteActivityLog(id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`DELETE FROM activity_logs WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// ClearActivityLogs permanently deletes warning/error activity logs matching optional level and provider filters.
+// Informational logs are never deleted.
+func (s *Store) ClearActivityLogs(level, provider string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	level = strings.ToLower(strings.TrimSpace(level))
+	if level == "all" || level == "issues" {
+		level = ""
+	}
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "all" {
+		provider = ""
+	}
+	res, err := s.db.Exec(`
+		DELETE FROM activity_logs
+		WHERE level IN ('warn', 'error')
+		  AND (? = '' OR level = ?)
+		  AND (? = '' OR provider = ?)`,
+		level, level, provider, provider)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // ListConnectedClients summarizes (provider, client_app, host_id) activity since the given timestamp.

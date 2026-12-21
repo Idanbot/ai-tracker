@@ -331,3 +331,170 @@ func TestAPIAuthDashboardCalibrateAndSettings(t *testing.T) {
 		t.Fatalf("expected 200 from morning-brief send, got %d body=%s", recSend.Code, recSend.Body.String())
 	}
 }
+
+func TestLogsAcknowledgeAndClearEndpoints(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "api-logs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	cfg := config.DefaultConfig()
+	now := time.Now().UTC()
+	for _, lg := range []store.ActivityLog{
+		{TS: now.Add(-3 * time.Minute), Level: "info", Provider: "codex", Source: "poller", Summary: "poll ok"},
+		{TS: now.Add(-2 * time.Minute), Level: "warn", Provider: "codex", Source: "poller", Summary: "codex warn"},
+		{TS: now.Add(-1 * time.Minute), Level: "error", Provider: "opencode", Source: "alerts", Summary: "opencode err"},
+		{TS: now, Level: "warn", Provider: "opencode", Source: "hermes", Summary: "opencode warn"},
+	} {
+		if err := s.InsertActivityLog(lg); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	srv := NewServer(cfg, s, nil, alerts.NewEngine(s, func() *config.Config { return cfg }, nil), metrics.NewExporter(), t.TempDir())
+	handler := srv.Handler()
+
+	// List unacknowledged issues.
+	reqList := httptest.NewRequest(http.MethodGet, "/api/v1/logs?level=issues&status=unacknowledged", nil)
+	recList := httptest.NewRecorder()
+	handler.ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("expected 200 logs list, got %d body=%s", recList.Code, recList.Body.String())
+	}
+	var listResp struct {
+		Logs      []store.ActivityLog `json:"logs"`
+		LogCounts map[string]int      `json:"log_counts"`
+	}
+	if err := json.Unmarshal(recList.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Logs) != 3 || listResp.LogCounts["unacknowledged_errors"] != 1 || listResp.LogCounts["unacknowledged_warnings"] != 2 || listResp.LogCounts["issues_total"] != 3 {
+		t.Fatalf("unexpected initial logs response: %+v", listResp)
+	}
+
+	errID := int(listResp.Logs[1].ID) // opencode err
+
+	// Invalid inputs return 400/404.
+	reqBadAck := httptest.NewRequest(http.MethodPost, "/api/v1/logs/abc/acknowledge", nil)
+	recBadAck := httptest.NewRecorder()
+	handler.ServeHTTP(recBadAck, reqBadAck)
+	if recBadAck.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 invalid log id, got %d", recBadAck.Code)
+	}
+	reqMissingAck := httptest.NewRequest(http.MethodPost, "/api/v1/logs/99999/acknowledge", nil)
+	recMissingAck := httptest.NewRecorder()
+	handler.ServeHTTP(recMissingAck, reqMissingAck)
+	if recMissingAck.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 missing log id, got %d", recMissingAck.Code)
+	}
+	reqBadBulk := httptest.NewRequest(http.MethodPost, "/api/v1/logs/acknowledge", bytes.NewBufferString(`{"level":"info"}`))
+	recBadBulk := httptest.NewRecorder()
+	handler.ServeHTTP(recBadBulk, reqBadBulk)
+	if recBadBulk.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 invalid bulk level, got %d", recBadBulk.Code)
+	}
+	reqBadClear := httptest.NewRequest(http.MethodDelete, "/api/v1/logs?level=info", nil)
+	recBadClear := httptest.NewRecorder()
+	handler.ServeHTTP(recBadClear, reqBadClear)
+	if recBadClear.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 invalid clear level, got %d", recBadClear.Code)
+	}
+
+	// Acknowledge single error.
+	reqAckOne := httptest.NewRequest(http.MethodPost, "/api/v1/logs/"+itoaSimple(errID)+"/acknowledge", nil)
+	recAckOne := httptest.NewRecorder()
+	handler.ServeHTTP(recAckOne, reqAckOne)
+	if recAckOne.Code != http.StatusOK {
+		t.Fatalf("expected 200 ack one, got %d body=%s", recAckOne.Code, recAckOne.Body.String())
+	}
+
+	// Dashboard log_counts reflect acknowledgement immediately.
+	reqDash := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard?range=7d", nil)
+	recDash := httptest.NewRecorder()
+	handler.ServeHTTP(recDash, reqDash)
+	if recDash.Code != http.StatusOK {
+		t.Fatalf("expected 200 dashboard, got %d body=%s", recDash.Code, recDash.Body.String())
+	}
+	var dashResp struct {
+		LogCounts map[string]int `json:"log_counts"`
+	}
+	if err := json.Unmarshal(recDash.Body.Bytes(), &dashResp); err != nil {
+		t.Fatal(err)
+	}
+	if dashResp.LogCounts["errors_24h"] != 0 || dashResp.LogCounts["warnings_24h"] != 2 || dashResp.LogCounts["unacknowledged_errors"] != 0 || dashResp.LogCounts["issues_total"] != 3 {
+		t.Fatalf("unexpected dashboard log_counts after single ack: %+v", dashResp.LogCounts)
+	}
+
+	// Bulk acknowledge with empty body acknowledges remaining warnings.
+	reqAckAll := httptest.NewRequest(http.MethodPost, "/api/v1/logs/acknowledge", nil)
+	recAckAll := httptest.NewRecorder()
+	handler.ServeHTTP(recAckAll, reqAckAll)
+	if recAckAll.Code != http.StatusOK {
+		t.Fatalf("expected 200 ack all, got %d body=%s", recAckAll.Code, recAckAll.Body.String())
+	}
+	var ackAllResp struct {
+		Acknowledged int            `json:"acknowledged"`
+		LogCounts    map[string]int `json:"log_counts"`
+	}
+	if err := json.Unmarshal(recAckAll.Body.Bytes(), &ackAllResp); err != nil {
+		t.Fatal(err)
+	}
+	if ackAllResp.Acknowledged != 2 || ackAllResp.LogCounts["unacknowledged_warnings"] != 0 || ackAllResp.LogCounts["warnings_24h"] != 0 || ackAllResp.LogCounts["issues_total"] != 3 {
+		t.Fatalf("unexpected bulk ack response: %+v", ackAllResp)
+	}
+
+	// Delete single error log.
+	reqDelOne := httptest.NewRequest(http.MethodDelete, "/api/v1/logs/"+itoaSimple(errID), nil)
+	recDelOne := httptest.NewRecorder()
+	handler.ServeHTTP(recDelOne, reqDelOne)
+	if recDelOne.Code != http.StatusOK {
+		t.Fatalf("expected 200 delete one, got %d body=%s", recDelOne.Code, recDelOne.Body.String())
+	}
+	reqDelMissing := httptest.NewRequest(http.MethodDelete, "/api/v1/logs/"+itoaSimple(errID), nil)
+	recDelMissing := httptest.NewRecorder()
+	handler.ServeHTTP(recDelMissing, reqDelMissing)
+	if recDelMissing.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 deleting missing log, got %d", recDelMissing.Code)
+	}
+
+	// Clear filtered warning logs for opencode, then clear remaining codex warning.
+	reqClearOC := httptest.NewRequest(http.MethodDelete, "/api/v1/logs?level=warn&provider=opencode", nil)
+	recClearOC := httptest.NewRecorder()
+	handler.ServeHTTP(recClearOC, reqClearOC)
+	if recClearOC.Code != http.StatusOK {
+		t.Fatalf("expected 200 clear opencode warns, got %d body=%s", recClearOC.Code, recClearOC.Body.String())
+	}
+	var clearOCResp struct {
+		Deleted   int            `json:"deleted"`
+		LogCounts map[string]int `json:"log_counts"`
+	}
+	if err := json.Unmarshal(recClearOC.Body.Bytes(), &clearOCResp); err != nil {
+		t.Fatal(err)
+	}
+	if clearOCResp.Deleted != 1 || clearOCResp.LogCounts["issues_total"] != 1 {
+		t.Fatalf("unexpected filtered clear response: %+v", clearOCResp)
+	}
+
+	reqClearAll := httptest.NewRequest(http.MethodDelete, "/api/v1/logs", nil)
+	recClearAll := httptest.NewRecorder()
+	handler.ServeHTTP(recClearAll, reqClearAll)
+	if recClearAll.Code != http.StatusOK {
+		t.Fatalf("expected 200 clear all issues, got %d body=%s", recClearAll.Code, recClearAll.Body.String())
+	}
+
+	// Only the info log remains.
+	reqVerify := httptest.NewRequest(http.MethodGet, "/api/v1/logs?level=all", nil)
+	recVerify := httptest.NewRecorder()
+	handler.ServeHTTP(recVerify, reqVerify)
+	var verifyResp struct {
+		Logs      []store.ActivityLog `json:"logs"`
+		LogCounts map[string]int      `json:"log_counts"`
+	}
+	if err := json.Unmarshal(recVerify.Body.Bytes(), &verifyResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(verifyResp.Logs) != 1 || verifyResp.Logs[0].Level != "info" || verifyResp.LogCounts["issues_total"] != 0 {
+		t.Fatalf("expected only info log remaining, got %+v", verifyResp)
+	}
+}
