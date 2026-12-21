@@ -4,11 +4,37 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"html"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
+	"syscall"
 	"time"
 )
+
+const (
+	defaultTelegramMaxAttempts    = 3
+	defaultTelegramRetryBaseDelay = 500 * time.Millisecond
+)
+
+var defaultTelegramHTTPClient = newDefaultTelegramHTTPClient()
+
+func newDefaultTelegramHTTPClient() *http.Client {
+	var tr *http.Transport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
+		tr = dt.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	tr.DisableKeepAlives = true
+	return &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: tr,
+	}
+}
 
 // Notifier sends outbound alert messages.
 type Notifier interface {
@@ -17,10 +43,12 @@ type Notifier interface {
 
 // TelegramClient is an outbound-only Telegram Bot API client (zero webhooks or polling).
 type TelegramClient struct {
-	BotToken   string
-	ChatID     string
-	APIBaseURL string
-	HTTPClient *http.Client
+	BotToken       string
+	ChatID         string
+	APIBaseURL     string
+	HTTPClient     *http.Client
+	maxAttempts    int
+	retryBaseDelay time.Duration
 }
 
 // FormatTelegramHTML renders a clean, HTML-escaped Telegram message with AI-Tracker branding and emojis.
@@ -123,24 +151,130 @@ func (c *TelegramClient) sendHTML(ctx context.Context, htmlText string, silent b
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
 	client := c.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = defaultTelegramHTTPClient
 	}
-	resp, err := client.Do(req)
-	if err != nil {
+	attempts := c.maxAttempts
+	if attempts <= 0 {
+		attempts = defaultTelegramMaxAttempts
+	}
+	baseDelay := c.retryBaseDelay
+	if baseDelay <= 0 {
+		baseDelay = defaultTelegramRetryBaseDelay
+	}
+
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+		if err != nil {
+			return redactTelegramError(err, c.BotToken)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Close = true
+
+		resp, err := client.Do(req)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return nil
+			}
+			lastErr = &httpStatusError{code: resp.StatusCode}
+			if !isRetryableTelegramStatus(resp.StatusCode) {
+				return lastErr
+			}
+		} else {
+			lastErr = redactTelegramError(err, c.BotToken)
+			if !isRetryableTelegramError(ctx, err) {
+				return lastErr
+			}
+		}
+
+		if attempt+1 == attempts {
+			break
+		}
+		timer := time.NewTimer(baseDelay << attempt)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return redactTelegramError(ctx.Err(), c.BotToken)
+		case <-timer.C:
+		}
+	}
+	return lastErr
+}
+
+func isRetryableTelegramStatus(code int) bool {
+	return code == http.StatusTooManyRequests || (code >= 500 && code <= 599)
+}
+
+func isRetryableTelegramError(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection reset by peer") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "unexpected eof")
+}
+
+func containsTelegramToken(s, token string) bool {
+	if token == "" {
+		return false
+	}
+	if strings.Contains(s, token) {
+		return true
+	}
+	if esc := url.PathEscape(token); esc != "" && esc != token && strings.Contains(s, esc) {
+		return true
+	}
+	return false
+}
+
+func redactTelegramString(s, token string) string {
+	if token == "" {
+		return s
+	}
+	s = strings.ReplaceAll(s, token, "[REDACTED]")
+	if esc := url.PathEscape(token); esc != "" && esc != token {
+		s = strings.ReplaceAll(s, esc, "[REDACTED]")
+	}
+	return s
+}
+
+func redactTelegramError(err error, token string) error {
+	if err == nil || token == "" {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &httpStatusError{code: resp.StatusCode}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		redacted := &url.Error{
+			Op:  ue.Op,
+			URL: redactTelegramString(ue.URL, token),
+			Err: redactTelegramError(ue.Err, token),
+		}
+		if containsTelegramToken(redacted.Error(), token) {
+			return errors.New(redactTelegramString(err.Error(), token))
+		}
+		return redacted
 	}
-	return nil
+	if containsTelegramToken(err.Error(), token) {
+		return errors.New(redactTelegramString(err.Error(), token))
+	}
+	return err
 }
 
 type configError struct{ msg string }

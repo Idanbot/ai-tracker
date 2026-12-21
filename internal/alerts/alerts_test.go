@@ -3,11 +3,15 @@ package alerts
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -346,5 +350,197 @@ func TestTelegramHTMLFormattingAndEscaping(t *testing.T) {
 	text, _ := gotBody["text"].(string)
 	if !strings.Contains(text, "🤖 <b>AI-Tracker</b>") || !strings.Contains(text, "✅") {
 		t.Fatalf("unexpected formatted text: %q", text)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestTelegramDefaultClientDisablesKeepAlives(t *testing.T) {
+	tr, ok := defaultTelegramHTTPClient.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		t.Fatalf("expected *http.Transport on defaultTelegramHTTPClient, got %T", defaultTelegramHTTPClient.Transport)
+	}
+	if !tr.DisableKeepAlives {
+		t.Fatal("expected DisableKeepAlives=true on defaultTelegramHTTPClient")
+	}
+	if defaultTelegramHTTPClient.Timeout != 10*time.Second {
+		t.Fatalf("expected 10s timeout, got %v", defaultTelegramHTTPClient.Timeout)
+	}
+}
+
+func TestTelegramRetriesTransientResetAndPreservesBody(t *testing.T) {
+	var attempts atomic.Int32
+	var gotBody map[string]any
+	var sawClose bool
+
+	client := &TelegramClient{
+		BotToken:       "8405845454:AAHCQAc_secret",
+		ChatID:         "999",
+		APIBaseURL:     "https://api.telegram.test",
+		maxAttempts:    3,
+		retryBaseDelay: time.Millisecond,
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				n := attempts.Add(1)
+				sawClose = r.Close
+				if n <= 2 {
+					return nil, &url.Error{Op: "Post", URL: r.URL.String(), Err: syscall.ECONNRESET}
+				}
+				if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+					t.Errorf("failed to decode retry body on attempt %d: %v", n, err)
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       http.NoBody,
+					Request:    r,
+				}, nil
+			}),
+		},
+	}
+
+	if err := client.SendStyledWithOptions(context.Background(), "info", "reset_5h", "Reset", "Ready", false); err != nil {
+		t.Fatalf("expected retry to succeed, got %v", err)
+	}
+	if attempts.Load() != 3 {
+		t.Fatalf("expected 3 attempts, got %d", attempts.Load())
+	}
+	if !sawClose {
+		t.Fatal("expected req.Close=true on outbound Telegram request")
+	}
+	if gotBody["chat_id"] != "999" || gotBody["parse_mode"] != "HTML" {
+		t.Fatalf("expected intact JSON body on retry, got %+v", gotBody)
+	}
+	text, _ := gotBody["text"].(string)
+	if !strings.Contains(text, "Reset") || !strings.Contains(text, "Ready") {
+		t.Fatalf("unexpected retry message text: %q", text)
+	}
+}
+
+func TestTelegramStatusRetryPolicy(t *testing.T) {
+	tests := []struct {
+		name         string
+		statuses     []int
+		wantErr      bool
+		wantAttempts int32
+	}{
+		{name: "502 retries then succeeds", statuses: []int{http.StatusBadGateway, http.StatusOK}, wantErr: false, wantAttempts: 2},
+		{name: "429 retries then succeeds", statuses: []int{http.StatusTooManyRequests, http.StatusOK}, wantErr: false, wantAttempts: 2},
+		{name: "400 does not retry", statuses: []int{http.StatusBadRequest, http.StatusOK}, wantErr: true, wantAttempts: 1},
+		{name: "401 does not retry", statuses: []int{http.StatusUnauthorized, http.StatusOK}, wantErr: true, wantAttempts: 1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				idx := int(attempts.Add(1)) - 1
+				if !r.Close {
+					t.Errorf("expected Connection: close on attempt %d", idx+1)
+				}
+				code := tc.statuses[len(tc.statuses)-1]
+				if idx < len(tc.statuses) {
+					code = tc.statuses[idx]
+				}
+				w.WriteHeader(code)
+			}))
+			defer srv.Close()
+
+			client := &TelegramClient{
+				BotToken:       "tok123",
+				ChatID:         "999",
+				APIBaseURL:     srv.URL,
+				HTTPClient:     srv.Client(),
+				maxAttempts:    3,
+				retryBaseDelay: time.Millisecond,
+			}
+			err := client.Send(context.Background(), "Title", "Body")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("got err=%v, wantErr=%v", err, tc.wantErr)
+			}
+			if got := attempts.Load(); got != tc.wantAttempts {
+				t.Fatalf("got %d attempts, want %d", got, tc.wantAttempts)
+			}
+		})
+	}
+}
+
+func TestTelegramRedactsBotTokenOnError(t *testing.T) {
+	token := "8405845454:AAHCQAc_secret"
+	escaped := url.PathEscape(token)
+	var attempts atomic.Int32
+
+	client := &TelegramClient{
+		BotToken:       token,
+		ChatID:         "999",
+		APIBaseURL:     "https://api.telegram.test",
+		maxAttempts:    2,
+		retryBaseDelay: time.Millisecond,
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				attempts.Add(1)
+				return nil, &url.Error{Op: "Post", URL: r.URL.String(), Err: syscall.ECONNRESET}
+			}),
+		},
+	}
+
+	err := client.Send(context.Background(), "Title", "Body")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if attempts.Load() != 2 {
+		t.Fatalf("expected 2 attempts, got %d", attempts.Load())
+	}
+	msg := err.Error()
+	if strings.Contains(msg, token) || strings.Contains(msg, escaped) {
+		t.Fatalf("bot token leaked in error: %q", msg)
+	}
+	if !strings.Contains(msg, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] in error: %q", msg)
+	}
+	if !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("expected errors.Is(err, syscall.ECONNRESET), got %v", err)
+	}
+}
+
+func TestTelegramCancelDuringBackoff(t *testing.T) {
+	var attempts atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	client := &TelegramClient{
+		BotToken:       "8405845454:AAHCQAc_secret",
+		ChatID:         "999",
+		APIBaseURL:     "https://api.telegram.test",
+		maxAttempts:    3,
+		retryBaseDelay: 5 * time.Second,
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				attempts.Add(1)
+				return nil, &url.Error{Op: "Post", URL: r.URL.String(), Err: syscall.ECONNRESET}
+			}),
+		},
+	}
+
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		cancel()
+	}()
+
+	start := time.Now()
+	err := client.Send(ctx, "Title", "Body")
+	elapsed := time.Since(start)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if attempts.Load() != 1 {
+		t.Fatalf("expected 1 attempt before cancel during backoff, got %d", attempts.Load())
+	}
+	if elapsed > time.Second {
+		t.Fatalf("expected prompt cancellation during backoff, took %v", elapsed)
 	}
 }
