@@ -100,16 +100,18 @@ type ProviderHealth struct {
 
 // AlertRecord represents a persisted alert (sent, queued during quiet hours, or suppressed).
 type AlertRecord struct {
-	ID        int64      `json:"id"`
-	DedupeKey string     `json:"dedupe_key"`
-	TS        time.Time  `json:"ts"`
-	Provider  string     `json:"provider"`
-	Rule      string     `json:"rule"`
-	Severity  string     `json:"severity"` // info | warning | critical
-	Title     string     `json:"title"`
-	Body      string     `json:"body"`
-	Status    string     `json:"status"` // sent | queued_quiet | suppressed
-	SentAt    *time.Time `json:"sent_at,omitempty"`
+	ID          int64      `json:"id"`
+	DedupeKey   string     `json:"dedupe_key"`
+	TS          time.Time  `json:"ts"`
+	Provider    string     `json:"provider"`
+	BucketGroup string     `json:"bucket_group,omitempty"`
+	Rule        string     `json:"rule"`
+	Severity    string     `json:"severity"` // info | warning | critical
+	Title       string     `json:"title"`
+	Body        string     `json:"body"`
+	Status      string     `json:"status"` // sent | queued_quiet | pending_batch | pending_reset_group | suppressed
+	SentAt      *time.Time `json:"sent_at,omitempty"`
+	HoldUntil   *time.Time `json:"hold_until,omitempty"`
 }
 
 // SessionCount aggregates distinct session counts by provider, client_app, and host.

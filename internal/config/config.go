@@ -100,6 +100,13 @@ type AlertsConfig struct {
 	EnableStartClockNudge         bool    `yaml:"enable_start_clock_nudge" json:"enable_start_clock_nudge"`
 	EnableCLIUpdateAlerts         bool    `yaml:"enable_cli_update_alerts" json:"enable_cli_update_alerts"`
 	EnableDailyMorningBrief       bool    `yaml:"enable_daily_morning_brief" json:"enable_daily_morning_brief"`
+	SameRuleCooldownMinutes       int     `yaml:"same_rule_cooldown_minutes" json:"same_rule_cooldown_minutes"`
+	ResetGroupWindowMinutes       int     `yaml:"reset_group_window_minutes" json:"reset_group_window_minutes"`
+	BatchWindowSeconds            int     `yaml:"batch_window_seconds" json:"batch_window_seconds"`
+	FastUnblockThresholdPct       float64 `yaml:"fast_unblock_threshold_pct" json:"fast_unblock_threshold_pct"`
+	Idle5hThresholdPct            float64 `yaml:"idle_5h_threshold_pct" json:"idle_5h_threshold_pct"`
+	IdleStreakResets              int     `yaml:"idle_streak_resets" json:"idle_streak_resets"`
+	SilentInfoNotifications       bool    `yaml:"silent_info_notifications" json:"silent_info_notifications"`
 }
 
 // ProviderConf holds configuration for a single AI provider subscription.
@@ -116,6 +123,8 @@ type ProviderConf struct {
 	PollIntervalMinutes int     `yaml:"poll_interval_minutes,omitempty" json:"poll_interval_minutes,omitempty"`
 	FiveHourSharePct    float64 `yaml:"five_hour_share_pct" json:"five_hour_share_pct,omitempty"`
 	WeeklySharePct      float64 `yaml:"weekly_share_pct" json:"weekly_share_pct,omitempty"`
+	MuteAlerts          bool    `yaml:"mute_alerts,omitempty" json:"mute_alerts,omitempty"`
+	Mute5hAlerts        bool    `yaml:"mute_5h_alerts,omitempty" json:"mute_5h_alerts,omitempty"`
 }
 
 // ModelPrice holds public API list pricing in USD per 1M tokens.
@@ -170,6 +179,13 @@ func DefaultConfig() *Config {
 			EnableStartClockNudge:         true,
 			EnableCLIUpdateAlerts:         true,
 			EnableDailyMorningBrief:       false,
+			SameRuleCooldownMinutes:       120,
+			ResetGroupWindowMinutes:       45,
+			BatchWindowSeconds:            60,
+			FastUnblockThresholdPct:       90,
+			Idle5hThresholdPct:            5,
+			IdleStreakResets:              2,
+			SilentInfoNotifications:       true,
 		},
 		Providers: map[string]ProviderConf{
 			"codex": {
@@ -348,6 +364,26 @@ func (c *Config) Validate() error {
 	}
 	if c.Polling.VersionCheckIntervalHours <= 0 {
 		c.Polling.VersionCheckIntervalHours = 24
+	}
+	if c.Alerts.SameRuleCooldownMinutes < 0 || c.Alerts.SameRuleCooldownMinutes > 1440 {
+		return fmt.Errorf("alerts.same_rule_cooldown_minutes (%d) must be between 0 and 1440", c.Alerts.SameRuleCooldownMinutes)
+	}
+	if c.Alerts.ResetGroupWindowMinutes < 0 || c.Alerts.ResetGroupWindowMinutes > 240 {
+		return fmt.Errorf("alerts.reset_group_window_minutes (%d) must be between 0 and 240", c.Alerts.ResetGroupWindowMinutes)
+	}
+	if c.Alerts.BatchWindowSeconds < 0 || c.Alerts.BatchWindowSeconds > 600 {
+		return fmt.Errorf("alerts.batch_window_seconds (%d) must be between 0 and 600", c.Alerts.BatchWindowSeconds)
+	}
+	if c.Alerts.FastUnblockThresholdPct < 0 || c.Alerts.FastUnblockThresholdPct > 100 {
+		return fmt.Errorf("alerts.fast_unblock_threshold_pct (%.1f) must be between 0 and 100", c.Alerts.FastUnblockThresholdPct)
+	}
+	if c.Alerts.Idle5hThresholdPct < 0 || c.Alerts.Idle5hThresholdPct > 50 {
+		return fmt.Errorf("alerts.idle_5h_threshold_pct (%.1f) must be between 0 and 50", c.Alerts.Idle5hThresholdPct)
+	}
+	if c.Alerts.IdleStreakResets == 0 {
+		c.Alerts.IdleStreakResets = 2
+	} else if c.Alerts.IdleStreakResets < 1 || c.Alerts.IdleStreakResets > 20 {
+		return fmt.Errorf("alerts.idle_streak_resets (%d) must be between 1 and 20", c.Alerts.IdleStreakResets)
 	}
 	if c.Telegram.APIBaseURL == "" {
 		c.Telegram.APIBaseURL = "https://api.telegram.org"

@@ -254,7 +254,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
-	var rs config.RuntimeSettings
+	rs := s.GetConfig().ToRuntimeSettings()
 	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&rs); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid settings JSON"})
 		return

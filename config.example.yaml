@@ -48,6 +48,13 @@ alerts:
   enable_start_clock_nudge: true
   enable_cli_update_alerts: true
   enable_daily_morning_brief: false
+  same_rule_cooldown_minutes: 120
+  reset_group_window_minutes: 45
+  batch_window_seconds: 60
+  fast_unblock_threshold_pct: 90
+  idle_5h_threshold_pct: 5
+  idle_streak_resets: 2
+  silent_info_notifications: true
 
 providers:
   codex:

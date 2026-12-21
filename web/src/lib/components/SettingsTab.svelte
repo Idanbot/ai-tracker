@@ -35,6 +35,90 @@
 		newPriceCached = $bindable('0.1'),
 		newPriceOut = $bindable('2.0')
 	}: Props = $props();
+
+	function applyAlertPreset(preset: 'minimal' | 'balanced' | 'verbose') {
+		if (!settings) return;
+		if (preset === 'minimal') {
+			settings.alerts = {
+				...settings.alerts,
+				warn_5h_pct: 95,
+				crit_5h_pct: 100,
+				warn_weekly_pct: 90,
+				weekly_underuse_lead_hours: 48,
+				weekly_underuse_min_remaining_pct: 25,
+				weekly_target_remaining_pct: 5,
+				enable_weekly_monthly_reset_alerts: false,
+				enable_5h_reset_alerts: false,
+				enable_start_clock_nudge: false,
+				enable_cli_update_alerts: true,
+				same_rule_cooldown_minutes: 180,
+				reset_group_window_minutes: 45,
+				batch_window_seconds: 120,
+				fast_unblock_threshold_pct: 90,
+				idle_5h_threshold_pct: 5,
+				idle_streak_resets: 3,
+				silent_info_notifications: true
+			};
+			return;
+		}
+		if (preset === 'verbose') {
+			settings.alerts = {
+				...settings.alerts,
+				warn_5h_pct: 70,
+				crit_5h_pct: 90,
+				warn_weekly_pct: 75,
+				weekly_underuse_lead_hours: 48,
+				weekly_underuse_min_remaining_pct: 20,
+				weekly_target_remaining_pct: 5,
+				enable_weekly_monthly_reset_alerts: true,
+				enable_5h_reset_alerts: true,
+				enable_start_clock_nudge: true,
+				enable_cli_update_alerts: true,
+				same_rule_cooldown_minutes: 60,
+				reset_group_window_minutes: 15,
+				batch_window_seconds: 30,
+				fast_unblock_threshold_pct: 85,
+				idle_5h_threshold_pct: 5,
+				idle_streak_resets: 2,
+				silent_info_notifications: false
+			};
+			return;
+		}
+		settings.alerts = {
+			...settings.alerts,
+			warn_5h_pct: 75,
+			crit_5h_pct: 90,
+			warn_weekly_pct: 80,
+			weekly_underuse_lead_hours: 48,
+			weekly_underuse_min_remaining_pct: 25,
+			weekly_target_remaining_pct: 5,
+			enable_weekly_monthly_reset_alerts: true,
+			enable_5h_reset_alerts: true,
+			enable_start_clock_nudge: true,
+			enable_cli_update_alerts: true,
+			same_rule_cooldown_minutes: 120,
+			reset_group_window_minutes: 45,
+			batch_window_seconds: 60,
+			fast_unblock_threshold_pct: 90,
+			idle_5h_threshold_pct: 5,
+			idle_streak_resets: 2,
+			silent_info_notifications: true
+		};
+	}
+
+	function providerAlertMode(key: string): string {
+		const p = settings?.providers[key];
+		if (!p) return 'all';
+		if (p.mute_alerts) return 'mute_non_auth';
+		if (p.mute_5h_alerts) return 'mute_5h';
+		return 'all';
+	}
+
+	function setProviderAlertMode(key: string, mode: string) {
+		if (!settings?.providers[key]) return;
+		settings.providers[key].mute_alerts = mode === 'mute_non_auth';
+		settings.providers[key].mute_5h_alerts = mode === 'mute_5h';
+	}
 </script>
 
 <section aria-labelledby="settings-heading" class="space-y-4">
@@ -99,7 +183,14 @@
 			</Card>
 
 			<Card class="space-y-4 p-5">
-				<h3 class="text-sm font-semibold text-foreground">Alert Thresholds &amp; Planner Goals</h3>
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<h3 class="text-sm font-semibold text-foreground">Alert Thresholds &amp; Planner Goals</h3>
+					<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Alert presets">
+						<Button variant="outline" size="sm" onclick={() => applyAlertPreset('minimal')}>Minimal</Button>
+						<Button variant="outline" size="sm" onclick={() => applyAlertPreset('balanced')}>Balanced</Button>
+						<Button variant="outline" size="sm" onclick={() => applyAlertPreset('verbose')}>Verbose</Button>
+					</div>
+				</div>
 				<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
 					<div>
 						<Label for="set-warn5">5h Warning (%)</Label>
@@ -125,8 +216,32 @@
 						<Label for="set-minrem">Min remaining for alert (%)</Label>
 						<Input id="set-minrem" type="number" min="0" max="100" bind:value={settings.alerts.weekly_underuse_min_remaining_pct} class="mt-1" />
 					</div>
+					<div>
+						<Label for="set-cooldown">Same-rule cooldown (min)</Label>
+						<Input id="set-cooldown" type="number" min="0" max="1440" bind:value={settings.alerts.same_rule_cooldown_minutes} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-reset-group">Reset group window (min)</Label>
+						<Input id="set-reset-group" type="number" min="0" max="240" bind:value={settings.alerts.reset_group_window_minutes} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-fast-unblock">Fast-unblock threshold (%)</Label>
+						<Input id="set-fast-unblock" type="number" min="0" max="100" bind:value={settings.alerts.fast_unblock_threshold_pct} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-idle-pct">Idle 5h threshold (%)</Label>
+						<Input id="set-idle-pct" type="number" min="0" max="50" bind:value={settings.alerts.idle_5h_threshold_pct} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-idle-streak">Idle cycles before notice</Label>
+						<Input id="set-idle-streak" type="number" min="1" max="20" bind:value={settings.alerts.idle_streak_resets} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-batch-sec">Alert batch window (sec)</Label>
+						<Input id="set-batch-sec" type="number" min="0" max="600" bind:value={settings.alerts.batch_window_seconds} class="mt-1" />
+					</div>
 				</div>
-				<div class="grid gap-3 pt-2 sm:grid-cols-2 lg:grid-cols-4">
+				<div class="grid gap-3 pt-2 sm:grid-cols-2 lg:grid-cols-5">
 					<div class="flex items-center gap-2.5">
 						<Switch id="tog-wm" bind:checked={settings.alerts.enable_weekly_monthly_reset_alerts} label="Weekly and monthly reset alerts" />
 						<Label for="tog-wm">Weekly/monthly resets</Label>
@@ -143,6 +258,10 @@
 						<Switch id="tog-upd" bind:checked={settings.alerts.enable_cli_update_alerts} label="Daily CLI update alerts" />
 						<Label for="tog-upd">Daily CLI update alerts</Label>
 					</div>
+					<div class="flex items-center gap-2.5">
+						<Switch id="tog-silent-info" bind:checked={settings.alerts.silent_info_notifications} label="Silent info pushes" />
+						<Label for="tog-silent-info">Silent info pushes</Label>
+					</div>
 				</div>
 			</Card>
 
@@ -155,7 +274,7 @@
 								<span class="font-medium capitalize text-foreground">{settings.providers[key].display_name || key}</span>
 								<Switch id={`prov-en-${key}`} bind:checked={settings.providers[key].enabled} label={`Enable ${key} provider`} />
 							</div>
-							<div class="grid gap-3 sm:grid-cols-4">
+							<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
 								<div>
 									<Label for={`prov-price-${key}`}>Monthly ($)</Label>
 									<Input id={`prov-price-${key}`} type="number" min="0" step="0.01" bind:value={settings.providers[key].monthly_price_usd} class="mt-1" />
@@ -179,6 +298,20 @@
 										<option value="auto">Auto</option>
 										<option value="true">Has 5h cap</option>
 										<option value="false">No 5h cap</option>
+									</Select>
+								</div>
+								<div>
+									<Label for={`prov-alerts-${key}`}>Alerts</Label>
+									<Select
+										id={`prov-alerts-${key}`}
+										name={`prov-alerts-${key}`}
+										value={providerAlertMode(key)}
+										onchange={(e) => setProviderAlertMode(key, (e.currentTarget as HTMLSelectElement).value)}
+										class="mt-1 w-full bg-card text-xs"
+									>
+										<option value="all">All alerts</option>
+										<option value="mute_5h">Mute 5h alerts</option>
+										<option value="mute_non_auth">Mute non-auth</option>
 									</Select>
 								</div>
 							</div>

@@ -3,10 +3,37 @@ package analytics
 import (
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/Idanbot/ai-tracker/internal/store"
 )
+
+// EventMatchesBucket reports whether a usage event for (provider, model) belongs to bucketGroup.
+// For Antigravity, Gemini/default models map to gemini-models and Claude/GPT models map to claude-and-gpt-models.
+func EventMatchesBucket(provider, bucketGroup, model string) bool {
+	if !strings.EqualFold(provider, "antigravity") {
+		return true
+	}
+	m := strings.ToLower(strings.TrimSpace(model))
+	b := strings.ToLower(strings.TrimSpace(bucketGroup))
+	isClaudeOrGPT := strings.Contains(m, "claude") ||
+		strings.Contains(m, "gpt") ||
+		strings.Contains(m, "opus") ||
+		strings.Contains(m, "sonnet") ||
+		strings.Contains(m, "haiku") ||
+		strings.Contains(m, "fable") ||
+		strings.HasPrefix(m, "o1") ||
+		strings.HasPrefix(m, "o3") ||
+		strings.HasPrefix(m, "o4")
+	if strings.Contains(b, "claude") || strings.Contains(b, "gpt") {
+		return isClaudeOrGPT
+	}
+	if strings.Contains(b, "gemini") {
+		return !isClaudeOrGPT
+	}
+	return true
+}
 
 // WeightedTokens computes a normalized token weight combining input, cached input, output, and reasoning tokens.
 func WeightedTokens(e store.UsageEvent) float64 {
@@ -55,14 +82,33 @@ func EstimateEventPct(s *store.Store, e store.UsageEvent) (pct5h, pctWeekly floa
 	return clamp(wt/1_000_000.0*p5, 0, 100), clamp(wt/1_000_000.0*pw, 0, 100), nil
 }
 
+// BucketResetEvent captures per-bucket reset transitions and pre-reset peak usage.
+type BucketResetEvent struct {
+	Provider          string     `json:"provider"`
+	BucketGroup       string     `json:"bucket_group"`
+	FiveHourReset     bool       `json:"five_hour_reset"`
+	WeeklyReset       bool       `json:"weekly_reset"`
+	Prev5hUsedPct     float64    `json:"prev_5h_used_pct"`
+	PrevWeeklyUsedPct float64    `json:"prev_weekly_used_pct"`
+	New5hUsedPct      float64    `json:"new_5h_used_pct"`
+	NewWeeklyUsedPct  float64    `json:"new_weekly_used_pct"`
+	PrevReset5hAt     *time.Time `json:"prev_reset_5h_at,omitempty"`
+	CurrReset5hAt     *time.Time `json:"curr_reset_5h_at,omitempty"`
+	PrevResetWeeklyAt *time.Time `json:"prev_reset_weekly_at,omitempty"`
+	CurrResetWeeklyAt *time.Time `json:"curr_reset_weekly_at,omitempty"`
+}
+
 // ReconciliationResult summarizes what happened when an official poll arrived.
 type ReconciliationResult struct {
-	External5hDeltaPct     float64 `json:"external_5h_delta_pct"`
-	ExternalWeeklyDeltaPct float64 `json:"external_weekly_delta_pct"`
-	UpdatedWeights         bool    `json:"updated_weights"`
-	UpdatedWindowRatio     bool    `json:"updated_window_ratio"`
-	FiveHourResetDetected  bool    `json:"five_hour_reset_detected"`
-	WeeklyResetDetected    bool    `json:"weekly_reset_detected"`
+	External5hDeltaPct     float64            `json:"external_5h_delta_pct"`
+	ExternalWeeklyDeltaPct float64            `json:"external_weekly_delta_pct"`
+	UpdatedWeights         bool               `json:"updated_weights"`
+	UpdatedWindowRatio     bool               `json:"updated_window_ratio"`
+	FiveHourResetDetected  bool               `json:"five_hour_reset_detected"`
+	WeeklyResetDetected    bool               `json:"weekly_reset_detected"`
+	Prev5hUsedPct          float64            `json:"prev_5h_used_pct"`
+	PrevWeeklyUsedPct      float64            `json:"prev_weekly_used_pct"`
+	BucketEvents           []BucketResetEvent `json:"bucket_events,omitempty"`
 }
 
 // ReconcileSnapshot compares a newly arrived official/calibrated snapshot against the previous snapshot
@@ -78,26 +124,59 @@ func ReconcileSnapshot(s *store.Store, prev *store.QuotaSnapshot, curr store.Quo
 	}
 
 	if curr.Has5hWindow && prev.Has5hWindow {
-		res.FiveHourResetDetected = isWindowReset(prev.Reset5hAt, curr.Reset5hAt, prev.Used5hPct, curr.Used5hPct)
+		res.FiveHourResetDetected = is5hWindowReset(prev.Reset5hAt, curr.Reset5hAt, prev.Used5hPct, curr.Used5hPct, curr.TS)
 	}
 	if curr.HasWeeklyWindow && prev.HasWeeklyWindow {
-		res.WeeklyResetDetected = isWindowReset(prev.ResetWeeklyAt, curr.ResetWeeklyAt, prev.UsedWeeklyPct, curr.UsedWeeklyPct)
+		res.WeeklyResetDetected = isWeeklyWindowReset(prev.ResetWeeklyAt, curr.ResetWeeklyAt, prev.UsedWeeklyPct, curr.UsedWeeklyPct, curr.TS)
 	}
 
-	events, err := s.ListUsageEventsBetween(curr.Provider, prev.TS, curr.TS)
+	rawEvents, err := s.ListUsageEventsBetween(curr.Provider, prev.TS, curr.TS)
 	if err != nil {
 		return res, err
 	}
 
+	events := make([]store.UsageEvent, 0, len(rawEvents))
+	peakEnd := curr.TS
+	if prev.Reset5hAt != nil && prev.Reset5hAt.Year() > 1971 && prev.Reset5hAt.After(prev.TS) && prev.Reset5hAt.Before(peakEnd) {
+		peakEnd = *prev.Reset5hAt
+	}
+	peak5h := prev.Used5hPct
+
 	var tracked5hEst, trackedWeeklyEst float64
 	var totalWeighted float64
 	weightedByKey := map[modelEffortKey]float64{}
-	for _, ev := range events {
+	for _, ev := range rawEvents {
+		if !EventMatchesBucket(curr.Provider, curr.BucketGroup, ev.Model) {
+			continue
+		}
+		events = append(events, ev)
+		if !ev.TS.After(peakEnd) {
+			peak5h += ev.Estimated5hPct
+		}
 		tracked5hEst += ev.Estimated5hPct
 		trackedWeeklyEst += ev.EstimatedWeeklyPct
 		wt := WeightedTokens(ev)
 		totalWeighted += wt
 		weightedByKey[modelEffortKey{ev.Model, ev.Effort}] += wt
+	}
+	peak5h = clamp(peak5h, 0, 100)
+	res.Prev5hUsedPct = peak5h
+	res.PrevWeeklyUsedPct = prev.UsedWeeklyPct
+	if res.FiveHourResetDetected || res.WeeklyResetDetected {
+		res.BucketEvents = append(res.BucketEvents, BucketResetEvent{
+			Provider:          curr.Provider,
+			BucketGroup:       curr.BucketGroup,
+			FiveHourReset:     res.FiveHourResetDetected,
+			WeeklyReset:       res.WeeklyResetDetected,
+			Prev5hUsedPct:     peak5h,
+			PrevWeeklyUsedPct: prev.UsedWeeklyPct,
+			New5hUsedPct:      curr.Used5hPct,
+			NewWeeklyUsedPct:  curr.UsedWeeklyPct,
+			PrevReset5hAt:     prev.Reset5hAt,
+			CurrReset5hAt:     curr.Reset5hAt,
+			PrevResetWeeklyAt: prev.ResetWeeklyAt,
+			CurrResetWeeklyAt: curr.ResetWeeklyAt,
+		})
 	}
 
 	// 1. Reconcile 5h window (same active block)
@@ -231,6 +310,9 @@ func ForwardEstimate(s *store.Store, snap store.QuotaSnapshot, now time.Time) (e
 		return est5h, estWeekly, err
 	}
 	for _, ev := range events {
+		if !EventMatchesBucket(snap.Provider, snap.BucketGroup, ev.Model) {
+			continue
+		}
 		if snap.Has5hWindow {
 			est5h += ev.Estimated5hPct
 		}
@@ -295,9 +377,24 @@ func updateWindowRatio(s *store.Store, provider, bucketGroup string, observed fl
 	return s.UpsertProviderWindowRatio(*existing)
 }
 
-func isWindowReset(prevReset, currReset *time.Time, prevUsed, currUsed float64) bool {
+func is5hWindowReset(prevReset, currReset *time.Time, prevUsed, currUsed float64, currTS time.Time) bool {
+	if prevUsed >= 5.0 && currUsed+5.0 < prevUsed {
+		return true
+	}
 	if prevReset != nil && currReset != nil && prevReset.Year() > 1971 && currReset.Year() > 1971 {
-		if currReset.Sub(*prevReset) > 10*time.Minute {
+		if !currTS.Before(prevReset.Add(-5*time.Minute)) && currReset.Sub(*prevReset) > 10*time.Minute && prevUsed > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func isWeeklyWindowReset(prevReset, currReset *time.Time, prevUsed, currUsed float64, currTS time.Time) bool {
+	if prevReset != nil && currReset != nil && prevReset.Year() > 1971 && currReset.Year() > 1971 {
+		if currReset.Sub(*prevReset) > 6*time.Hour {
+			return true
+		}
+		if !currTS.Before(prevReset.Add(-5*time.Minute)) && currReset.Sub(*prevReset) > 10*time.Minute {
 			return true
 		}
 	}

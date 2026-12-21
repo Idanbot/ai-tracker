@@ -11,33 +11,50 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Idanbot/ai-tracker/internal/analytics"
 	"github.com/Idanbot/ai-tracker/internal/config"
 	"github.com/Idanbot/ai-tracker/internal/store"
 )
 
-type spyNotifier struct {
-	mu    sync.Mutex
-	calls []string
+type spyCall struct {
+	severity string
+	rule     string
+	title    string
+	body     string
+	silent   bool
 }
 
-func (n *spyNotifier) Send(_ context.Context, title, _ string) error {
+type spyNotifier struct {
+	mu    sync.Mutex
+	calls []spyCall
+}
+
+func (n *spyNotifier) Send(_ context.Context, title, body string) error {
+	return n.SendStyledWithOptions(context.Background(), "info", "", title, body, false)
+}
+
+func (n *spyNotifier) SendStyledWithOptions(_ context.Context, severity, rule, title, body string, silent bool) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.calls = append(n.calls, title)
+	n.calls = append(n.calls, spyCall{severity: severity, rule: rule, title: title, body: body, silent: silent})
 	return nil
 }
 
-func TestAlertDedupeAndQuietHoursFlush(t *testing.T) {
+func newTestEngine(t *testing.T) (*store.Store, *config.Config, *spyNotifier, *Engine) {
+	t.Helper()
 	s, err := store.Open(filepath.Join(t.TempDir(), "alerts.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-
+	t.Cleanup(func() { _ = s.Close() })
 	cfg := config.DefaultConfig()
 	cfg.Telegram.Enabled = true
 	spy := &spyNotifier{}
-	eng := NewEngine(s, func() *config.Config { return cfg }, spy)
+	return s, cfg, spy, NewEngine(s, func() *config.Config { return cfg }, spy)
+}
+
+func TestAlertDedupeAndQuietHoursFlush(t *testing.T) {
+	_, _, spy, eng := newTestEngine(t)
 
 	quietTime := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
 	st, err := eng.Dispatch(context.Background(), quietTime, "k1", "codex", "reset_weekly", "info", "Weekly reset", "Fresh quota", false)
@@ -52,8 +69,8 @@ func TestAlertDedupeAndQuietHoursFlush(t *testing.T) {
 	if err != nil || st3 != "sent" {
 		t.Fatalf("expected urgent sent immediately, got %s err=%v", st3, err)
 	}
-	if len(spy.calls) != 1 {
-		t.Fatalf("expected 1 sent call so far, got %d", len(spy.calls))
+	if len(spy.calls) != 1 || spy.calls[0].silent {
+		t.Fatalf("expected 1 audible sent call so far, got %+v", spy.calls)
 	}
 
 	activeTime := time.Date(2026, 12, 20, 9, 5, 0, 0, time.UTC)
@@ -61,8 +78,228 @@ func TestAlertDedupeAndQuietHoursFlush(t *testing.T) {
 	if err != nil || flushed != 1 {
 		t.Fatalf("expected 1 flushed alert, got %d err=%v", flushed, err)
 	}
+	if len(spy.calls) != 2 || !spy.calls[1].silent {
+		t.Fatalf("expected 2 total telegram sends with silent overnight digest, got %+v", spy.calls)
+	}
+}
+
+func TestQuantizedDedupeAndCooldownAndQuietCrit(t *testing.T) {
+	_, cfg, spy, eng := newTestEngine(t)
+	cfg.Alerts.SameRuleCooldownMinutes = 120
+	cfg.Alerts.BatchWindowSeconds = 60
+
+	w1 := time.Date(2026, 12, 27, 12, 0, 14, 0, time.UTC)
+	w2 := time.Date(2026, 12, 27, 12, 0, 13, 0, time.UTC) // 1s drift
+	r5 := time.Date(2026, 12, 21, 15, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+
+	snap1 := store.QuotaSnapshot{
+		TS: now, Provider: "codex", BucketGroup: "codex",
+		Has5hWindow: true, Reset5hAt: &r5,
+		HasWeeklyWindow: true, ResetWeeklyAt: &w1,
+	}
+	eng.EvaluateSnapshot(context.Background(), now, snap1, 50, 80, analytics.WeeklyPlan{})
+
+	// 1s drift + after cooldown must STILL dedupe via quantized windowWKey.
+	snap2 := snap1
+	snap2.ResetWeeklyAt = &w2
+	eng.EvaluateSnapshot(context.Background(), now.Add(3*time.Hour), snap2, 50, 85, analytics.WeeklyPlan{})
+
+	if _, err := eng.FlushPending(context.Background(), now.Add(90*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.FlushPending(context.Background(), now.Add(4*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if len(spy.calls) != 1 || spy.calls[0].rule != "threshold_weekly_warn" {
+		t.Fatalf("expected 1 weekly warning across 1s drift, got %+v", spy.calls)
+	}
+
+	// Cooldown blocks repeat threshold_5h_warn in a different quantized window inside 120m.
+	r5Next := r5.Add(5 * time.Hour)
+	eng.EvaluateSnapshot(context.Background(), now.Add(5*time.Hour), snap1, 78, 50, analytics.WeeklyPlan{})
+	if _, err := eng.FlushPending(context.Background(), now.Add(5*time.Hour+90*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	snapNext := snap1
+	snapNext.Reset5hAt = &r5Next
+	eng.EvaluateSnapshot(context.Background(), now.Add(5*time.Hour+30*time.Minute), snapNext, 79, 50, analytics.WeeklyPlan{})
+	if _, err := eng.FlushPending(context.Background(), now.Add(5*time.Hour+32*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	// After cooldown expires (121m), it fires again.
+	eng.EvaluateSnapshot(context.Background(), now.Add(7*time.Hour+10*time.Minute), snapNext, 79, 50, analytics.WeeklyPlan{})
+	if _, err := eng.FlushPending(context.Background(), now.Add(7*time.Hour+12*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	warnCount := 0
+	for _, c := range spy.calls {
+		if c.rule == "threshold_5h_warn" {
+			warnCount++
+		}
+	}
+	if warnCount != 2 {
+		t.Fatalf("expected 2 threshold_5h_warn calls (cooldown suppressed middle), got %d: %+v", warnCount, spy.calls)
+	}
+
+	// threshold_5h_crit MUST respect quiet hours (queued_quiet instead of waking user).
+	quiet := time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC)
+	rQuiet := quiet.Add(3 * time.Hour)
+	snapQuiet := store.QuotaSnapshot{TS: quiet, Provider: "codex", BucketGroup: "codex", Has5hWindow: true, Reset5hAt: &rQuiet}
+	callsBefore := len(spy.calls)
+	eng.EvaluateSnapshot(context.Background(), quiet, snapQuiet, 94, 50, analytics.WeeklyPlan{})
+	if len(spy.calls) != callsBefore {
+		t.Fatalf("threshold_5h_crit must not wake user during quiet hours, got %+v", spy.calls[callsBefore:])
+	}
+}
+
+func TestResetGroupingAndFastUnblockAndBatchCollapse(t *testing.T) {
+	s, cfg, spy, eng := newTestEngine(t)
+	cfg.Alerts.ResetGroupWindowMinutes = 45
+	cfg.Alerts.BatchWindowSeconds = 60
+	cfg.Polling.PostResetDelayMaxMinutes = 5
+
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	rCodex := now.Add(30 * time.Minute)
+	rGem := now.Add(2 * time.Hour)
+	// Seed authoritative snapshot for codex resetting in 30 minutes (within 45m window).
+	if _, err := s.InsertQuotaSnapshot(store.QuotaSnapshot{
+		TS: now, Provider: "codex", BucketGroup: "codex", Source: "official_poll",
+		Has5hWindow: true, Used5hPct: 45, Reset5hAt: &rCodex,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertQuotaSnapshot(store.QuotaSnapshot{
+		TS: now, Provider: "antigravity", BucketGroup: "gemini-models", Source: "official_poll",
+		Has5hWindow: true, Used5hPct: 0, Reset5hAt: &rGem,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Gemini resets at 12:00 (prev=40%) -> held because Codex is expected at 12:30.
+	eng.HandlePollEvent(context.Background(), now, "antigravity", analytics.ReconciliationResult{
+		BucketEvents: []analytics.BucketResetEvent{{
+			Provider: "antigravity", BucketGroup: "gemini-models",
+			FiveHourReset: true, Prev5hUsedPct: 40, PrevReset5hAt: &now,
+		}},
+	}, store.ProviderHealth{AuthOK: true})
+	_, _ = eng.FlushPending(context.Background(), now.Add(2*time.Minute))
+	if len(spy.calls) != 0 {
+		t.Fatalf("expected gemini reset held waiting for codex within 45m, got %+v", spy.calls)
+	}
+
+	// 2. Codex resets at 12:32 (prev=45%) -> no more resets expected, settles 60s then sends ONE grouped silent message.
+	tCodex := now.Add(32 * time.Minute)
+	if _, err := s.InsertQuotaSnapshot(store.QuotaSnapshot{
+		TS: tCodex, Provider: "codex", BucketGroup: "codex", Source: "official_poll",
+		Has5hWindow: true, Used5hPct: 0, Reset5hAt: &rGem,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eng.HandlePollEvent(context.Background(), tCodex, "codex", analytics.ReconciliationResult{
+		BucketEvents: []analytics.BucketResetEvent{{
+			Provider: "codex", BucketGroup: "codex",
+			FiveHourReset: true, Prev5hUsedPct: 45, PrevReset5hAt: &rCodex,
+		}},
+	}, store.ProviderHealth{AuthOK: true})
+	_, _ = eng.FlushPending(context.Background(), tCodex.Add(65*time.Second))
+	if len(spy.calls) != 1 || spy.calls[0].rule != "reset_group" || !spy.calls[0].silent {
+		t.Fatalf("expected 1 silent reset_group message, got %+v", spy.calls)
+	}
+
+	// 3. Fast unblock (95% used) bypasses 45m wait even when another bucket resets soon, and is audible.
+	tFast := now.Add(2 * time.Hour)
+	rSoon := tFast.Add(25 * time.Minute)
+	if _, err := s.InsertQuotaSnapshot(store.QuotaSnapshot{
+		TS: tFast, Provider: "antigravity", BucketGroup: "gemini-models", Source: "official_poll",
+		Has5hWindow: true, Used5hPct: 50, Reset5hAt: &rSoon,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eng.HandlePollEvent(context.Background(), tFast, "codex", analytics.ReconciliationResult{
+		BucketEvents: []analytics.BucketResetEvent{{
+			Provider: "codex", BucketGroup: "codex",
+			FiveHourReset: true, Prev5hUsedPct: 95, PrevReset5hAt: &tFast,
+		}},
+	}, store.ProviderHealth{AuthOK: true})
+	if len(spy.calls) != 2 || spy.calls[1].rule != "reset_5h_fast" || spy.calls[1].silent {
+		t.Fatalf("expected immediate audible reset_5h_fast, got %+v", spy.calls)
+	}
+
+	// 4. Warn + crit in same batch collapse to crit only.
+	tBatch := now.Add(6 * time.Hour)
+	rBatch := tBatch.Add(4 * time.Hour)
+	snapB := store.QuotaSnapshot{TS: tBatch, Provider: "codex", BucketGroup: "codex", Has5hWindow: true, Reset5hAt: &rBatch}
+	eng.EvaluateSnapshot(context.Background(), tBatch, snapB, 78, 20, analytics.WeeklyPlan{})
+	eng.EvaluateSnapshot(context.Background(), tBatch.Add(20*time.Second), snapB, 94, 20, analytics.WeeklyPlan{})
+	_, _ = eng.FlushPending(context.Background(), tBatch.Add(90*time.Second))
+	if len(spy.calls) != 3 || spy.calls[2].rule != "threshold_5h_crit" || spy.calls[2].silent {
+		t.Fatalf("expected warn collapsed into single audible crit, got %+v", spy.calls)
+	}
+}
+
+func TestIdleOnceWeeklyLatchAndProviderMute(t *testing.T) {
+	s, cfg, spy, eng := newTestEngine(t)
+	cfg.Alerts.IdleStreakResets = 2
+	cfg.Alerts.Idle5hThresholdPct = 5
+	cfg.Alerts.BatchWindowSeconds = 0
+
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	wReset := now.Add(5 * 24 * time.Hour)
+	if _, err := s.InsertQuotaSnapshot(store.QuotaSnapshot{
+		TS: now, Provider: "opencode", BucketGroup: "opencode-go", Source: "official_poll",
+		Has5hWindow: true, Used5hPct: 0, HasWeeklyWindow: true, UsedWeeklyPct: 10, ResetWeeklyAt: &wReset,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Idle reset #1 -> silent (no alert yet).
+	eng.HandlePollEvent(context.Background(), now, "opencode", analytics.ReconciliationResult{
+		BucketEvents: []analytics.BucketResetEvent{{Provider: "opencode", BucketGroup: "opencode-go", FiveHourReset: true, Prev5hUsedPct: 0}},
+	}, store.ProviderHealth{AuthOK: true})
+	if len(spy.calls) != 0 {
+		t.Fatalf("expected 0 alerts after 1 idle cycle, got %+v", spy.calls)
+	}
+
+	// Idle reset #2 -> ONE idle_unused alert (silent).
+	eng.HandlePollEvent(context.Background(), now.Add(5*time.Hour), "opencode", analytics.ReconciliationResult{
+		BucketEvents: []analytics.BucketResetEvent{{Provider: "opencode", BucketGroup: "opencode-go", FiveHourReset: true, Prev5hUsedPct: 2}},
+	}, store.ProviderHealth{AuthOK: true})
+	if len(spy.calls) != 1 || spy.calls[0].rule != "idle_unused" || !spy.calls[0].silent {
+		t.Fatalf("expected 1 silent idle_unused after 2 idle cycles, got %+v", spy.calls)
+	}
+
+	// Idle reset #3 -> suppressed.
+	eng.HandlePollEvent(context.Background(), now.Add(10*time.Hour), "opencode", analytics.ReconciliationResult{
+		BucketEvents: []analytics.BucketResetEvent{{Provider: "opencode", BucketGroup: "opencode-go", FiveHourReset: true, Prev5hUsedPct: 1}},
+	}, store.ProviderHealth{AuthOK: true})
+	if len(spy.calls) != 1 {
+		t.Fatalf("expected idle_unused fired only once, got %+v", spy.calls)
+	}
+
+	// Weekly reset notes previous period was idle and stays latched.
+	wNext := wReset.Add(7 * 24 * time.Hour)
+	eng.HandlePollEvent(context.Background(), wReset, "opencode", analytics.ReconciliationResult{
+		BucketEvents: []analytics.BucketResetEvent{{Provider: "opencode", BucketGroup: "opencode-go", WeeklyReset: true, PrevWeeklyUsedPct: 10, CurrResetWeeklyAt: &wNext}},
+	}, store.ProviderHealth{AuthOK: true})
+	if len(spy.calls) != 2 || !strings.Contains(spy.calls[1].body, "previous period was idle") {
+		t.Fatalf("expected weekly reset noting idle period, got %+v", spy.calls)
+	}
+
+	// Per-provider mute: Mute5hAlerts silences 5h warn but allows auth_expired.
+	pc := cfg.Providers["opencode"]
+	pc.Mute5hAlerts = true
+	cfg.Providers["opencode"] = pc
+	r5 := now.Add(15 * time.Hour)
+	eng.EvaluateSnapshot(context.Background(), now.Add(12*time.Hour), store.QuotaSnapshot{
+		TS: now.Add(12 * time.Hour), Provider: "opencode", BucketGroup: "opencode-go", Has5hWindow: true, Reset5hAt: &r5,
+	}, 85, 10, analytics.WeeklyPlan{})
 	if len(spy.calls) != 2 {
-		t.Fatalf("expected 2 total telegram sends, got %d", len(spy.calls))
+		t.Fatalf("expected Mute5hAlerts to silence threshold_5h_warn, got %+v", spy.calls)
+	}
+	eng.HandlePollEvent(context.Background(), now.Add(12*time.Hour), "opencode", analytics.ReconciliationResult{}, store.ProviderHealth{CircuitOpen: true, AuthOK: false})
+	if len(spy.calls) != 3 || spy.calls[2].rule != "auth_expired" || spy.calls[2].silent {
+		t.Fatalf("expected auth_expired to bypass mute and remain audible, got %+v", spy.calls)
 	}
 }
 
@@ -80,6 +317,12 @@ func TestTelegramHTMLFormattingAndEscaping(t *testing.T) {
 	if !strings.Contains(FormatTelegramHTML("critical", "auth_expired", "Re-login", "Token expired"), "🔐") {
 		t.Fatal("expected auth_expired emoji")
 	}
+	if !strings.Contains(FormatTelegramHTML("warning", "reset_5h_fast", "Ready", "Go"), "⚡") {
+		t.Fatal("expected reset_5h_fast emoji")
+	}
+	if !strings.Contains(FormatTelegramHTML("info", "idle_unused", "Idle", "Sleep"), "💤") {
+		t.Fatal("expected idle_unused emoji")
+	}
 
 	var gotPath string
 	var gotBody map[string]any
@@ -91,13 +334,13 @@ func TestTelegramHTMLFormattingAndEscaping(t *testing.T) {
 	defer srv.Close()
 
 	client := &TelegramClient{BotToken: "tok123", ChatID: "999", APIBaseURL: srv.URL, HTTPClient: srv.Client()}
-	if err := client.SendStyled(context.Background(), "info", "test_alert", "Hello", "World"); err != nil {
+	if err := client.SendStyledWithOptions(context.Background(), "info", "test_alert", "Hello", "World", true); err != nil {
 		t.Fatal(err)
 	}
 	if gotPath != "/bottok123/sendMessage" {
 		t.Fatalf("unexpected path %q", gotPath)
 	}
-	if gotBody["chat_id"] != "999" || gotBody["parse_mode"] != "HTML" {
+	if gotBody["chat_id"] != "999" || gotBody["parse_mode"] != "HTML" || gotBody["disable_notification"] != true {
 		t.Fatalf("unexpected body %+v", gotBody)
 	}
 	text, _ := gotBody["text"].(string)

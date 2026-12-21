@@ -228,3 +228,131 @@ func TestCostAndWorkEstimates(t *testing.T) {
 		t.Fatalf("expected positive CacheSavedUSD, got %v", r2.CacheSavedUSD)
 	}
 }
+
+func TestResetDetectionAndBucketIsolation(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "reset.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	r0 := t0.Add(5 * time.Hour)
+	rSlide := r0.Add(65 * time.Minute)
+	w0 := t0.Add(7 * 24 * time.Hour)
+
+	// 1. Idle 0% -> 0% with sliding reset_5h_at must NOT trigger a 5h reset.
+	idlePrev := &store.QuotaSnapshot{
+		TS: t0, Provider: "opencode", BucketGroup: "opencode-go",
+		Has5hWindow: true, Used5hPct: 0, Reset5hAt: &r0,
+		HasWeeklyWindow: true, UsedWeeklyPct: 0, ResetWeeklyAt: &w0,
+	}
+	idleCurr := store.QuotaSnapshot{
+		TS: t0.Add(time.Hour), Provider: "opencode", BucketGroup: "opencode-go",
+		Has5hWindow: true, Used5hPct: 0, Reset5hAt: &rSlide,
+		HasWeeklyWindow: true, UsedWeeklyPct: 0, ResetWeeklyAt: &w0,
+	}
+	recIdle, err := ReconcileSnapshot(s, idlePrev, idleCurr)
+	if err != nil || recIdle.FiveHourResetDetected || len(recIdle.BucketEvents) != 0 {
+		t.Fatalf("idle sliding window must not trigger 5h reset: %+v err=%v", recIdle, err)
+	}
+
+	// 2. Idle -> active 0% -> 48% with shifted reset_5h_at (+38m) must NOT trigger a 5h reset.
+	rAct := r0.Add(38 * time.Minute)
+	actCurr := store.QuotaSnapshot{
+		TS: t0.Add(time.Hour), Provider: "codex", BucketGroup: "codex",
+		Has5hWindow: true, Used5hPct: 48, Reset5hAt: &rAct,
+	}
+	actPrev := &store.QuotaSnapshot{
+		TS: t0, Provider: "codex", BucketGroup: "codex",
+		Has5hWindow: true, Used5hPct: 0, Reset5hAt: &r0,
+	}
+	recIdleAct, err := ReconcileSnapshot(s, actPrev, actCurr)
+	if err != nil || recIdleAct.FiveHourResetDetected {
+		t.Fatalf("idle->active transition must not trigger 5h reset: %+v err=%v", recIdleAct, err)
+	}
+
+	// 3. Active 48% -> 0% triggers reset with Prev5hUsedPct == 48.
+	resetAfter := actCurr
+	resetAfter.TS = t0.Add(6 * time.Hour)
+	resetAfter.Used5hPct = 0
+	rNext := rAct.Add(5 * time.Hour)
+	resetAfter.Reset5hAt = &rNext
+	recAct, err := ReconcileSnapshot(s, &actCurr, resetAfter)
+	if err != nil || !recAct.FiveHourResetDetected || recAct.Prev5hUsedPct != 48 || len(recAct.BucketEvents) != 1 {
+		t.Fatalf("expected active 5h reset with prev=48, got %+v err=%v", recAct, err)
+	}
+
+	// 4. Peak estimation: 82% on poll + 14% local events before reset => Prev5hUsedPct >= 95.
+	pHigh := &store.QuotaSnapshot{
+		TS: t0, Provider: "codex", BucketGroup: "codex",
+		Has5hWindow: true, Used5hPct: 82, Reset5hAt: &r0,
+	}
+	if _, err := s.InsertUsageEvent(store.UsageEvent{
+		Provider: "codex", EventID: "peak-1", TS: t0.Add(30 * time.Minute),
+		Model: "gpt-6.2-sol", Effort: "high", InputTokens: 1000, Estimated5hPct: 14,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pAfter := store.QuotaSnapshot{
+		TS: r0.Add(3 * time.Minute), Provider: "codex", BucketGroup: "codex",
+		Has5hWindow: true, Used5hPct: 0, Reset5hAt: &rNext,
+	}
+	recPeak, err := ReconcileSnapshot(s, pHigh, pAfter)
+	if err != nil || !recPeak.FiveHourResetDetected || recPeak.Prev5hUsedPct < 95 {
+		t.Fatalf("expected peak >= 95 on fast reset, got %+v err=%v", recPeak, err)
+	}
+
+	// 5. Weekly reset on idle week (+7d jump at 0%) still triggers WeeklyResetDetected.
+	wNext := w0.Add(7 * 24 * time.Hour)
+	wCurr := idleCurr
+	wCurr.ResetWeeklyAt = &wNext
+	recW, err := ReconcileSnapshot(s, idlePrev, wCurr)
+	if err != nil || !recW.WeeklyResetDetected {
+		t.Fatalf("expected weekly reset on +7d jump at 0%%, got %+v err=%v", recW, err)
+	}
+
+	// 6. ForwardEstimate bucket isolation for Antigravity.
+	if _, err := s.InsertUsageEvent(store.UsageEvent{
+		Provider: "antigravity", EventID: "ag-gem", TS: t0.Add(10 * time.Minute),
+		Model: "gemini-4-neon", Estimated5hPct: 30, EstimatedWeeklyPct: 5,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertUsageEvent(store.UsageEvent{
+		Provider: "antigravity", EventID: "ag-cl", TS: t0.Add(12 * time.Minute),
+		Model: "claude-opus-5-5", Estimated5hPct: 12, EstimatedWeeklyPct: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gemSnap := store.QuotaSnapshot{TS: t0, Provider: "antigravity", BucketGroup: "gemini-models", Has5hWindow: true, HasWeeklyWindow: true, Reset5hAt: &r0, ResetWeeklyAt: &w0}
+	clSnap := store.QuotaSnapshot{TS: t0, Provider: "antigravity", BucketGroup: "claude-and-gpt-models", Has5hWindow: true, HasWeeklyWindow: true, Reset5hAt: &r0, ResetWeeklyAt: &w0}
+	g5, gw, _ := ForwardEstimate(s, gemSnap, t0.Add(time.Hour))
+	c5, cw, _ := ForwardEstimate(s, clSnap, t0.Add(time.Hour))
+	if g5 != 30 || gw != 5 || c5 != 12 || cw != 2 {
+		t.Fatalf("expected isolated buckets gem=(30,5) claude=(12,2), got gem=(%.1f,%.1f) claude=(%.1f,%.1f)", g5, gw, c5, cw)
+	}
+
+	// 7. StartClockNudge gating.
+	loc := time.UTC
+	morning := time.Date(2026, 12, 21, 9, 5, 0, 0, loc)
+	wFar := morning.Add(120 * time.Hour)
+	wNear := morning.Add(48 * time.Hour)
+	base := PlanInput{
+		Now: morning, Has5hWindow: true, Current5hIdle: true, HasWeeklyWindow: true,
+		CurrentWeeklyUsedPct: 10, LearnedWeeklyPctPer5h: 20, TargetRemainingPct: 5,
+		UnderuseLeadHours: 48, UnderuseMinRemainingPct: 25,
+		ActiveHours: config.HoursWindow{StartHour: 9, EndHour: 24}, Location: loc,
+	}
+	if pNil := EstimateWeeklyPlan(base); pNil.StartClockNudge {
+		t.Fatal("expected StartClockNudge=false when WeeklyResetAt is nil")
+	}
+	base.WeeklyResetAt = &wFar
+	if pFar := EstimateWeeklyPlan(base); pFar.StartClockNudge {
+		t.Fatal("expected StartClockNudge=false when weekly reset > 72h and healthy pace")
+	}
+	base.WeeklyResetAt = &wNear
+	if pNear := EstimateWeeklyPlan(base); !pNear.StartClockNudge {
+		t.Fatal("expected StartClockNudge=true when weekly reset <= 72h")
+	}
+}

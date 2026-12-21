@@ -345,6 +345,8 @@ export interface ProviderConf {
 	poll_interval_minutes?: number;
 	five_hour_share_pct?: number;
 	weekly_share_pct?: number;
+	mute_alerts?: boolean;
+	mute_5h_alerts?: boolean;
 }
 
 export interface ModelPrice {
@@ -386,6 +388,13 @@ export interface RuntimeSettings {
 		enable_start_clock_nudge: boolean;
 		enable_cli_update_alerts: boolean;
 		enable_daily_morning_brief: boolean;
+		same_rule_cooldown_minutes: number;
+		reset_group_window_minutes: number;
+		batch_window_seconds: number;
+		fast_unblock_threshold_pct: number;
+		idle_5h_threshold_pct: number;
+		idle_streak_resets: number;
+		silent_info_notifications: boolean;
 	};
 	providers: Record<string, ProviderConf>;
 	model_pricing: ModelPrice[];

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -227,10 +228,12 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migrate: %w", err)
 		}
 	}
-	// Safe additive column migrations for existing DBs created before reset credits support.
+	// Safe additive column migrations for existing DBs created before reset credits and alert grouping support.
 	for _, alter := range []string{
 		`ALTER TABLE quota_snapshots ADD COLUMN reset_credits_count INTEGER NOT NULL DEFAULT 0;`,
 		`ALTER TABLE quota_snapshots ADD COLUMN reset_credits_summary TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE alerts_log ADD COLUMN bucket_group TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE alerts_log ADD COLUMN hold_until INTEGER;`,
 	} {
 		_, _ = s.db.Exec(alter)
 	}
@@ -720,9 +723,9 @@ func (s *Store) InsertAlert(a AlertRecord) (bool, int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res, err := s.db.Exec(`
-		INSERT OR IGNORE INTO alerts_log (dedupe_key, ts, provider, rule, severity, title, body, status, sent_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.DedupeKey, a.TS.UTC().Unix(), a.Provider, a.Rule, a.Severity, a.Title, a.Body, a.Status, timePtrUnix(a.SentAt))
+		INSERT OR IGNORE INTO alerts_log (dedupe_key, ts, provider, bucket_group, rule, severity, title, body, status, sent_at, hold_until)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.DedupeKey, a.TS.UTC().Unix(), a.Provider, a.BucketGroup, a.Rule, a.Severity, a.Title, a.Body, a.Status, timePtrUnix(a.SentAt), timePtrUnix(a.HoldUntil))
 	if err != nil {
 		return false, 0, err
 	}
@@ -745,18 +748,71 @@ func (s *Store) UpdateAlertStatus(id int64, status string, sentAt *time.Time) er
 	return err
 }
 
+// UpdateAlertHoldUntil updates the hold_until timestamp for a pending alert record.
+func (s *Store) UpdateAlertHoldUntil(id int64, holdUntil *time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE alerts_log SET hold_until = ? WHERE id = ?`, timePtrUnix(holdUntil), id)
+	return err
+}
+
 // ListQueuedQuietAlerts returns alerts awaiting flush after quiet hours end.
 func (s *Store) ListQueuedQuietAlerts() ([]AlertRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rows, err := s.db.Query(`
-		SELECT id, dedupe_key, ts, provider, rule, severity, title, body, status, sent_at
-		FROM alerts_log WHERE status = 'queued_quiet' ORDER BY ts ASC`)
+		SELECT id, dedupe_key, ts, provider, bucket_group, rule, severity, title, body, status, sent_at, hold_until
+		FROM alerts_log WHERE status = 'queued_quiet' ORDER BY ts ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	return scanAlerts(rows)
+}
+
+// ListPendingAlerts returns alerts matching any of the given statuses ordered chronologically.
+func (s *Store) ListPendingAlerts(statuses ...string) ([]AlertRecord, error) {
+	if len(statuses) == 0 {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	placeholders := make([]string, len(statuses))
+	args := make([]any, len(statuses))
+	for i, st := range statuses {
+		placeholders[i] = "?"
+		args[i] = st
+	}
+	query := fmt.Sprintf(`
+		SELECT id, dedupe_key, ts, provider, bucket_group, rule, severity, title, body, status, sent_at, hold_until
+		FROM alerts_log WHERE status IN (%s) ORDER BY ts ASC, id ASC`, strings.Join(placeholders, ","))
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanAlerts(rows)
+}
+
+// LastAlertTime returns the latest sent/queued timestamp matching (provider, bucketGroup, rule).
+// Legacy rows with empty bucket_group match any bucketGroup query.
+func (s *Store) LastAlertTime(provider, bucketGroup, rule string) (*time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ts sql.NullInt64
+	err := s.db.QueryRow(`
+		SELECT MAX(COALESCE(sent_at, ts))
+		FROM alerts_log
+		WHERE provider = ?
+		  AND (bucket_group = ? OR bucket_group = '' OR ? = '')
+		  AND rule = ?
+		  AND status IN ('sent', 'pending_batch', 'pending_reset_group', 'queued_quiet')`,
+		provider, bucketGroup, bucketGroup, rule,
+	).Scan(&ts)
+	if err != nil {
+		return nil, err
+	}
+	return nullIntToTimePtr(ts), nil
 }
 
 // ListRecentAlerts returns the most recent alerts up to limit.
@@ -767,7 +823,7 @@ func (s *Store) ListRecentAlerts(limit int) ([]AlertRecord, error) {
 		limit = 50
 	}
 	rows, err := s.db.Query(`
-		SELECT id, dedupe_key, ts, provider, rule, severity, title, body, status, sent_at
+		SELECT id, dedupe_key, ts, provider, bucket_group, rule, severity, title, body, status, sent_at, hold_until
 		FROM alerts_log ORDER BY ts DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -1609,12 +1665,13 @@ func scanAlerts(rows *sql.Rows) ([]AlertRecord, error) {
 	for rows.Next() {
 		var a AlertRecord
 		var ts int64
-		var sentAt sql.NullInt64
-		if err := rows.Scan(&a.ID, &a.DedupeKey, &ts, &a.Provider, &a.Rule, &a.Severity, &a.Title, &a.Body, &a.Status, &sentAt); err != nil {
+		var sentAt, holdUntil sql.NullInt64
+		if err := rows.Scan(&a.ID, &a.DedupeKey, &ts, &a.Provider, &a.BucketGroup, &a.Rule, &a.Severity, &a.Title, &a.Body, &a.Status, &sentAt, &holdUntil); err != nil {
 			return nil, err
 		}
 		a.TS = time.Unix(ts, 0).UTC()
 		a.SentAt = nullIntToTimePtr(sentAt)
+		a.HoldUntil = nullIntToTimePtr(holdUntil)
 		out = append(out, a)
 	}
 	return out, rows.Err()

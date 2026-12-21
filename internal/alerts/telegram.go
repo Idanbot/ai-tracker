@@ -60,8 +60,14 @@ func alertEmoji(severity, rule string) string {
 		return "⚠️"
 	case "weekly_48h_underuse":
 		return "📉"
-	case "reset_weekly", "reset_monthly", "reset_5h":
+	case "reset_weekly", "reset_monthly", "reset_5h", "reset_group":
 		return "🔄"
+	case "reset_5h_fast":
+		return "⚡"
+	case "alert_group":
+		return "📬"
+	case "idle_unused":
+		return "💤"
 	case "start_clock_nudge":
 		return "⏱️"
 	case "cli_update_available":
@@ -81,17 +87,22 @@ func alertEmoji(severity, rule string) string {
 	}
 }
 
+// SendStyledWithOptions sends an HTML-formatted message with optional silent delivery (disable_notification).
+func (c *TelegramClient) SendStyledWithOptions(ctx context.Context, severity, rule, title, body string, silent bool) error {
+	return c.sendHTML(ctx, FormatTelegramHTML(severity, rule, title, body), silent)
+}
+
 // SendStyled sends an HTML-formatted message with AI-Tracker header, rule badge, and severity emoji.
 func (c *TelegramClient) SendStyled(ctx context.Context, severity, rule, title, body string) error {
-	return c.sendHTML(ctx, FormatTelegramHTML(severity, rule, title, body))
+	return c.SendStyledWithOptions(ctx, severity, rule, title, body, false)
 }
 
 // Send posts a styled HTML message using default info styling (satisfies Notifier).
 func (c *TelegramClient) Send(ctx context.Context, title, body string) error {
-	return c.sendHTML(ctx, FormatTelegramHTML("info", "", title, body))
+	return c.SendStyledWithOptions(ctx, "info", "", title, body, false)
 }
 
-func (c *TelegramClient) sendHTML(ctx context.Context, htmlText string) error {
+func (c *TelegramClient) sendHTML(ctx context.Context, htmlText string, silent bool) error {
 	if c.BotToken == "" || c.ChatID == "" {
 		return &configError{msg: "telegram bot_token and chat_id must be configured"}
 	}
@@ -105,6 +116,7 @@ func (c *TelegramClient) sendHTML(ctx context.Context, htmlText string) error {
 		"text":                     htmlText,
 		"parse_mode":               "HTML",
 		"disable_web_page_preview": true,
+		"disable_notification":     silent,
 	})
 	if err != nil {
 		return err

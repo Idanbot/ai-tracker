@@ -360,3 +360,60 @@ func TestPerProviderPollOverrideAndReschedule(t *testing.T) {
 		t.Fatalf("expected shortened due +10m (%v), got %v", now.Add(10*time.Minute), due2)
 	}
 }
+
+type staticSnapPoller struct {
+	provider string
+	snaps    []store.QuotaSnapshot
+}
+
+func (p staticSnapPoller) Provider() string { return p.provider }
+func (p staticSnapPoller) Poll(context.Context) ([]store.QuotaSnapshot, error) {
+	return p.snaps, nil
+}
+
+func TestTickPreservesPostResetPollAndIgnoresIdle5h(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "sched.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	cfg := config.DefaultConfig()
+	cfg.Polling.IntervalMinutes = 60
+	cfg.Polling.JitterMinMinutes = 0
+	cfg.Polling.JitterMaxMinutes = 0
+	cfg.Polling.PostResetDelayMinMinutes = 3
+	cfg.Polling.PostResetDelayMaxMinutes = 3
+	cfg.Polling.WakingHoursOnly = false
+
+	activeReset := now.Add(20 * time.Minute)
+	idleReset := now.Add(15 * time.Minute)
+	pActive := staticSnapPoller{
+		provider: "codex",
+		snaps: []store.QuotaSnapshot{{
+			TS: now, Provider: "codex", BucketGroup: "codex", Source: "official_poll",
+			Has5hWindow: true, Used5hPct: 55, Reset5hAt: &activeReset,
+		}},
+	}
+	pIdle := staticSnapPoller{
+		provider: "opencode",
+		snaps: []store.QuotaSnapshot{{
+			TS: now, Provider: "opencode", BucketGroup: "opencode-go", Source: "official_poll",
+			Has5hWindow: true, Used5hPct: 0, Reset5hAt: &idleReset,
+		}},
+	}
+
+	sched := NewScheduler(s, func() *config.Config { return cfg }, []Poller{pActive, pIdle}, fixedClock{now}, func(int) int { return 0 }, nil)
+	sched.Tick(context.Background())
+
+	dues := sched.NextPollTimes()
+	wantActive := activeReset.Add(3 * time.Minute)
+	if !dues["codex"].Equal(wantActive) {
+		t.Fatalf("expected codex post-reset due %v preserved, got %v", wantActive, dues["codex"])
+	}
+	wantIdle := now.Add(60 * time.Minute)
+	if !dues["opencode"].Equal(wantIdle) {
+		t.Fatalf("expected idle opencode 5h reset ignored (due %v), got %v", wantIdle, dues["opencode"])
+	}
+}

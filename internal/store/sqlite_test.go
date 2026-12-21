@@ -254,4 +254,43 @@ func TestStoreIdempotentUsageAndSnapshots(t *testing.T) {
 	if err != nil || localHist["codex"].LifetimeTokens != 14500 || localHist["codex"].SessionsCount != 1 || localHist["codex"].ActiveDays != 1 || len(localHist["codex"].Clients) != 1 {
 		t.Fatalf("unexpected local historic stats: %+v err=%v", localHist["codex"], err)
 	}
+
+	// Alert bucket_group, hold_until, pending listing, and LastAlertTime (including legacy empty bucket_group).
+	hold := now.Add(30 * time.Minute)
+	okP, idP, err := s.InsertAlert(AlertRecord{
+		DedupeKey:   "antigravity:gemini-models:reset_5h:1",
+		TS:          now,
+		Provider:    "antigravity",
+		BucketGroup: "gemini-models",
+		Rule:        "reset_5h",
+		Severity:    "info",
+		Title:       "5h reset",
+		Body:        "ready",
+		Status:      "pending_reset_group",
+		HoldUntil:   &hold,
+	})
+	if err != nil || !okP || idP == 0 {
+		t.Fatalf("insert pending alert failed: ok=%v id=%d err=%v", okP, idP, err)
+	}
+	pending, err := s.ListPendingAlerts("pending_reset_group", "pending_batch")
+	if err != nil || len(pending) != 1 || pending[0].BucketGroup != "gemini-models" || pending[0].HoldUntil == nil || pending[0].HoldUntil.Unix() != hold.Unix() {
+		t.Fatalf("unexpected pending alerts: %+v err=%v", pending, err)
+	}
+	newHold := now.Add(45 * time.Minute)
+	if err := s.UpdateAlertHoldUntil(idP, &newHold); err != nil {
+		t.Fatal(err)
+	}
+	pending2, err := s.ListPendingAlerts("pending_reset_group")
+	if err != nil || len(pending2) != 1 || pending2[0].HoldUntil == nil || pending2[0].HoldUntil.Unix() != newHold.Unix() {
+		t.Fatalf("expected updated hold_until=%v, got %+v err=%v", newHold, pending2, err)
+	}
+	lastT, err := s.LastAlertTime("antigravity", "gemini-models", "reset_5h")
+	if err != nil || lastT == nil || lastT.Unix() != now.Unix() {
+		t.Fatalf("expected LastAlertTime=%v, got %v err=%v", now, lastT, err)
+	}
+	// Legacy empty bucket_group row ("codex:warn_5h:123") matches a bucket-scoped query.
+	lastLegacy, err := s.LastAlertTime("codex", "codex", "threshold_5h_warn")
+	if err != nil || lastLegacy == nil || lastLegacy.Unix() != now.Unix() {
+		t.Fatalf("expected legacy LastAlertTime=%v, got %v err=%v", now, lastLegacy, err)
+	}
 }

@@ -219,6 +219,13 @@ func (sc *Scheduler) PollOnce(ctx context.Context, provider string, manual bool)
 			combined.UpdatedWindowRatio = combined.UpdatedWindowRatio || rec.UpdatedWindowRatio
 			combined.FiveHourResetDetected = combined.FiveHourResetDetected || rec.FiveHourResetDetected
 			combined.WeeklyResetDetected = combined.WeeklyResetDetected || rec.WeeklyResetDetected
+			if rec.Prev5hUsedPct > combined.Prev5hUsedPct {
+				combined.Prev5hUsedPct = rec.Prev5hUsedPct
+			}
+			if rec.PrevWeeklyUsedPct > combined.PrevWeeklyUsedPct {
+				combined.PrevWeeklyUsedPct = rec.PrevWeeklyUsedPct
+			}
+			combined.BucketEvents = append(combined.BucketEvents, rec.BucketEvents...)
 		}
 		// Schedule a verification poll shortly after the earliest upcoming reset.
 		sc.maybeSchedulePostReset(provider, snap, now, EffectivePollingConfig(cfg, provider))
@@ -255,7 +262,12 @@ func (sc *Scheduler) PollOnce(ctx context.Context, provider string, manual bool)
 func (sc *Scheduler) maybeSchedulePostReset(provider string, snap store.QuotaSnapshot, now time.Time, pc config.PollingConfig) {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
-	for _, rt := range []*time.Time{snap.Reset5hAt, snap.ResetWeeklyAt} {
+	candidates := make([]*time.Time, 0, 2)
+	if snap.Used5hPct > 0 {
+		candidates = append(candidates, snap.Reset5hAt)
+	}
+	candidates = append(candidates, snap.ResetWeeklyAt)
+	for _, rt := range candidates {
 		if rt == nil || rt.Year() <= 1971 || !rt.After(now) {
 			continue
 		}
@@ -377,10 +389,12 @@ func (sc *Scheduler) Tick(ctx context.Context) {
 			sc.mu.Unlock()
 			continue
 		}
-		_, _ = sc.PollOnce(ctx, name, false)
+		// Pre-set nextDue to the regular interval before PollOnce so maybeSchedulePostReset
+		// can pull it earlier when a genuine reset falls before the next regular poll.
 		next := sc.NextPollTime(now, eff, cfg.ActiveHours, loc)
 		sc.mu.Lock()
 		sc.nextDue[name] = next
 		sc.mu.Unlock()
+		_, _ = sc.PollOnce(ctx, name, false)
 	}
 }

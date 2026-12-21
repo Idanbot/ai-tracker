@@ -199,9 +199,15 @@
 										? 'success'
 										: a.status === 'queued_quiet'
 											? 'warning'
-											: 'outline'}
+											: a.status === 'pending_reset_group' || a.status === 'pending_batch'
+												? 'info'
+												: 'outline'}
 								>
-									{a.status}
+									{a.status === 'pending_reset_group'
+										? 'grouping'
+										: a.status === 'pending_batch'
+											? 'batching'
+											: a.status}
 								</Badge>
 							</td>
 							<td class="px-3 py-3 text-right tabular-nums text-muted-foreground">

@@ -123,9 +123,10 @@ func EstimateWeeklyPlan(in PlanInput) WeeklyPlan {
 		plan.StatusMessage = "Healthy pace — plenty of waking 5h blocks remain."
 	}
 
-	// Start-the-clock nudge: during active hours when 5h window is idle and weekly quota is high,
-	// starting now allows at least one more reset cycle before midnight.
-	if in.Current5hIdle && in.ActiveHours.Contains(in.Now, loc) && remainingWeekly >= minRem {
+	// Start-the-clock nudge: only when an active weekly window exists and either underutilization
+	// risk is flagged or weekly reset is within 72h, so fresh idle weeks aren't spammed every morning.
+	hasActiveWeekly := in.WeeklyResetAt != nil && in.WeeklyResetAt.Year() > 1971 && in.WeeklyResetAt.After(in.Now)
+	if hasActiveWeekly && in.Current5hIdle && in.ActiveHours.Contains(in.Now, loc) && remainingWeekly >= minRem && (plan.UnderutilizationRisk || hoursUntilReset <= 72) {
 		localNow := in.Now.In(loc)
 		endHour := in.ActiveHours.EndHour
 		if endHour == 0 {

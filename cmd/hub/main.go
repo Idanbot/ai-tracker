@@ -52,8 +52,8 @@ func main() {
 	}
 	defer s.Close()
 
-	// Restore Web UI settings persisted across restarts.
-	var savedSettings config.RuntimeSettings
+	// Restore Web UI settings persisted across restarts, preserving defaults for newly added fields.
+	savedSettings := cfg.ToRuntimeSettings()
 	if found, err := s.LoadSettingJSON("runtime_settings", &savedSettings); err == nil && found {
 		if err := cfg.ApplyRuntimeSettings(savedSettings); err != nil {
 			log.Printf("warning: ignored invalid persisted runtime_settings: %v", err)
@@ -85,7 +85,9 @@ func main() {
 	defer stop()
 
 	onPollEvent := func(provider string, rec analytics.ReconciliationResult, health store.ProviderHealth) {
-		alertEng.HandlePollEvent(ctx, time.Now().UTC(), provider, rec, health)
+		now := time.Now().UTC()
+		alertEng.HandlePollEvent(ctx, now, provider, rec, health)
+		_, _ = alertEng.FlushPending(ctx, now)
 	}
 
 	pollers := []poller.Poller{
@@ -316,6 +318,7 @@ func runAlertLoop(ctx context.Context, s *store.Store, eng *alerts.Engine, getCf
 			cfg := getCfg()
 			_, _ = eng.FlushQuietQueue(ctx, now)
 			snaps, _ := s.LatestQuotaSnapshots()
+			snaps = store.FilterAuthoritativeSnapshots(snaps)
 			for _, snap := range snaps {
 				est5, estW, _ := analytics.ForwardEstimate(s, snap, now)
 				ratio, _ := s.GetProviderWindowRatio(snap.Provider, snap.BucketGroup)
@@ -350,6 +353,7 @@ func runAlertLoop(ctx context.Context, s *store.Store, eng *alerts.Engine, getCf
 					eng.NotifyMonthlyReset(ctx, now, name, pc.BillingResetDay)
 				}
 			}
+			_, _ = eng.FlushPending(ctx, now)
 		}
 	}
 }
