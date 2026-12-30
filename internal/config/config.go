@@ -13,6 +13,7 @@ import (
 // Config represents the full runtime configuration for ai-tracker-hub.
 type Config struct {
 	Timezone         string                  `yaml:"timezone" json:"timezone"`
+	HubHostID        string                  `yaml:"hub_host_id" json:"hub_host_id,omitempty"`
 	Listen           string                  `yaml:"listen" json:"listen"`
 	DBPath           string                  `yaml:"db_path" json:"db_path"`
 	WebDir           string                  `yaml:"web_dir" json:"web_dir"`
@@ -20,6 +21,7 @@ type Config struct {
 	OpenCodeGoAPIKey string                  `yaml:"opencode_go_api_key" json:"-"`
 	OpenCodeUsageURL string                  `yaml:"opencode_usage_url" json:"-"`
 	PrometheusURL    string                  `yaml:"prometheus_url" json:"-"`
+	AnalyticsURL     string                  `yaml:"analytics_url" json:"-"`
 	ActiveHours      HoursWindow             `yaml:"active_hours" json:"active_hours"`
 	QuietHours       HoursWindow             `yaml:"quiet_hours" json:"quiet_hours"`
 	Polling          PollingConfig           `yaml:"polling" json:"polling"`
@@ -89,19 +91,19 @@ type TelegramConfig struct {
 
 // MorningBriefConfig controls the configurable start-of-active-hours / morning Telegram status summary.
 type MorningBriefConfig struct {
-	Enabled            bool     `yaml:"enabled" json:"enabled"`
-	ScheduleMode       string   `yaml:"schedule_mode" json:"schedule_mode"` // quiet_end | custom_time
-	CustomTime         string   `yaml:"custom_time" json:"custom_time"`     // HH:MM in Config.Timezone
-	DelayMinutes       int      `yaml:"delay_minutes" json:"delay_minutes"` // 0..180 after quiet_end or custom_time
-	Format             string   `yaml:"format" json:"format"`               // compact | detailed
-	Silent             bool     `yaml:"silent" json:"silent"`
-	MergeOvernight     bool     `yaml:"merge_overnight_alerts" json:"merge_overnight_alerts"`
-	HideInactiveBuckets bool    `yaml:"hide_inactive_buckets" json:"hide_inactive_buckets"`
-	Include5h          bool     `yaml:"include_5h" json:"include_5h"`
-	IncludeWeeklyPlan  bool     `yaml:"include_weekly_plan" json:"include_weekly_plan"`
-	IncludeMonthlyPlan bool     `yaml:"include_monthly_plan" json:"include_monthly_plan"`
-	IncludeWorkHours   bool     `yaml:"include_work_hours" json:"include_work_hours"`
-	Providers          []string `yaml:"providers" json:"providers"` // empty = all enabled providers
+	Enabled             bool     `yaml:"enabled" json:"enabled"`
+	ScheduleMode        string   `yaml:"schedule_mode" json:"schedule_mode"` // quiet_end | custom_time
+	CustomTime          string   `yaml:"custom_time" json:"custom_time"`     // HH:MM in Config.Timezone
+	DelayMinutes        int      `yaml:"delay_minutes" json:"delay_minutes"` // 0..180 after quiet_end or custom_time
+	Format              string   `yaml:"format" json:"format"`               // compact | detailed
+	Silent              bool     `yaml:"silent" json:"silent"`
+	MergeOvernight      bool     `yaml:"merge_overnight_alerts" json:"merge_overnight_alerts"`
+	HideInactiveBuckets bool     `yaml:"hide_inactive_buckets" json:"hide_inactive_buckets"`
+	Include5h           bool     `yaml:"include_5h" json:"include_5h"`
+	IncludeWeeklyPlan   bool     `yaml:"include_weekly_plan" json:"include_weekly_plan"`
+	IncludeMonthlyPlan  bool     `yaml:"include_monthly_plan" json:"include_monthly_plan"`
+	IncludeWorkHours    bool     `yaml:"include_work_hours" json:"include_work_hours"`
+	Providers           []string `yaml:"providers" json:"providers"` // empty = all enabled providers
 }
 
 // AlertsConfig holds thresholds and rule toggles.
@@ -113,6 +115,7 @@ type AlertsConfig struct {
 	WeeklyUnderuseMinRemainingPct float64            `yaml:"weekly_underuse_min_remaining_pct" json:"weekly_underuse_min_remaining_pct"`
 	WeeklyTargetRemainingPct      float64            `yaml:"weekly_target_remaining_pct" json:"weekly_target_remaining_pct"`
 	EnableWeeklyMonthlyReset      bool               `yaml:"enable_weekly_monthly_reset_alerts" json:"enable_weekly_monthly_reset_alerts"`
+	EnableSpecialResetAlerts      bool               `yaml:"enable_special_reset_alerts" json:"enable_special_reset_alerts"`
 	Enable5hReset                 bool               `yaml:"enable_5h_reset_alerts" json:"enable_5h_reset_alerts"`
 	EnableStartClockNudge         bool               `yaml:"enable_start_clock_nudge" json:"enable_start_clock_nudge"`
 	EnableCLIUpdateAlerts         bool               `yaml:"enable_cli_update_alerts" json:"enable_cli_update_alerts"`
@@ -193,6 +196,7 @@ func DefaultConfig() *Config {
 			WeeklyUnderuseMinRemainingPct: 25,
 			WeeklyTargetRemainingPct:      5,
 			EnableWeeklyMonthlyReset:      true,
+			EnableSpecialResetAlerts:      true,
 			Enable5hReset:                 true,
 			EnableStartClockNudge:         true,
 			EnableCLIUpdateAlerts:         true,
@@ -310,6 +314,9 @@ func (c *Config) ApplyEnv() {
 	if v := strings.TrimSpace(os.Getenv("TZ")); v != "" {
 		c.Timezone = v
 	}
+	if v := strings.TrimSpace(os.Getenv("AI_TRACKER_HUB_HOST_ID")); v != "" {
+		c.HubHostID = v
+	}
 	if v := strings.TrimSpace(os.Getenv("AI_TRACKER_LISTEN")); v != "" {
 		c.Listen = v
 	}
@@ -330,6 +337,9 @@ func (c *Config) ApplyEnv() {
 	}
 	if v := strings.TrimSpace(os.Getenv("PROMETHEUS_URL")); v != "" {
 		c.PrometheusURL = strings.TrimRight(v, "/")
+	}
+	if v := strings.TrimSpace(os.Getenv("ANALYTICS_URL")); v != "" {
+		c.AnalyticsURL = strings.TrimRight(v, "/")
 	}
 	if v := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")); v != "" {
 		c.Telegram.BotToken = v
@@ -432,6 +442,12 @@ func (c *Config) Validate() error {
 		if p.PollIntervalMinutes != 0 && (p.PollIntervalMinutes < 5 || p.PollIntervalMinutes > 1440) {
 			return fmt.Errorf("provider %s poll_interval_minutes (%d) must be 0 or between 5 and 1440", name, p.PollIntervalMinutes)
 		}
+		if p.FiveHourSharePct < 0 || p.FiveHourSharePct > 100 {
+			return fmt.Errorf("provider %s five_hour_share_pct (%.1f) must be between 0 and 100", name, p.FiveHourSharePct)
+		}
+		if p.WeeklySharePct < 0 || p.WeeklySharePct > 100 {
+			return fmt.Errorf("provider %s weekly_share_pct (%.1f) must be between 0 and 100", name, p.WeeklySharePct)
+		}
 		switch strings.ToLower(p.Has5hLimitOverride) {
 		case "", "auto":
 			p.Has5hLimitOverride = "auto"
@@ -443,6 +459,18 @@ func (c *Config) Validate() error {
 		c.Providers[name] = p
 	}
 	return nil
+}
+
+// EffectiveHubHostID returns a human-readable machine identifier for the hub host
+// (AI_TRACKER_HUB_HOST_ID / hub_host_id, falling back to os.Hostname() or "homelab-hub").
+func (c *Config) EffectiveHubHostID() string {
+	if c != nil && strings.TrimSpace(c.HubHostID) != "" {
+		return strings.TrimSpace(c.HubHostID)
+	}
+	if h, err := os.Hostname(); err == nil && strings.TrimSpace(h) != "" {
+		return strings.TrimSpace(h)
+	}
+	return "homelab-hub"
 }
 
 // Location returns the loaded *time.Location (falls back to UTC).

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -141,6 +142,36 @@ func (s *Store) migrate() error {
 			PRIMARY KEY (provider, bucket_group)
 		);`,
 
+		`CREATE TABLE IF NOT EXISTS window_ratio_samples (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			ts INTEGER NOT NULL,
+			provider TEXT NOT NULL,
+			bucket_group TEXT NOT NULL DEFAULT 'default',
+			pair_type TEXT NOT NULL,
+			delta_num REAL NOT NULL,
+			delta_den REAL NOT NULL,
+			ratio_per_100 REAL NOT NULL,
+			step_precision REAL NOT NULL DEFAULT 1.0,
+			source TEXT NOT NULL DEFAULT 'intra_poll'
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_ratio_samples_key_ts ON window_ratio_samples(provider, bucket_group, pair_type, ts DESC);`,
+
+		`CREATE TABLE IF NOT EXISTS window_cycle_baselines (
+			provider TEXT NOT NULL,
+			bucket_group TEXT NOT NULL,
+			window_type TEXT NOT NULL,
+			window_reset_at INTEGER,
+			started_at INTEGER NOT NULL,
+			start_5h_pct REAL NOT NULL DEFAULT 0,
+			start_weekly_pct REAL NOT NULL DEFAULT 0,
+			start_monthly_pct REAL NOT NULL DEFAULT 0,
+			peak_5h_pct REAL NOT NULL DEFAULT 0,
+			peak_weekly_pct REAL NOT NULL DEFAULT 0,
+			peak_monthly_pct REAL NOT NULL DEFAULT 0,
+			sample_emitted INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (provider, bucket_group, window_type)
+		);`,
+
 		`CREATE TABLE IF NOT EXISTS provider_health (
 			provider TEXT PRIMARY KEY,
 			auth_ok INTEGER NOT NULL DEFAULT 1,
@@ -152,7 +183,72 @@ func (s *Store) migrate() error {
 			installed_cli_version TEXT NOT NULL DEFAULT '',
 			latest_cli_version TEXT NOT NULL DEFAULT '',
 			update_available INTEGER NOT NULL DEFAULT 0,
-			last_version_check_at INTEGER
+			last_version_check_at INTEGER,
+			checked_host_id TEXT NOT NULL DEFAULT ''
+		);`,
+
+		`CREATE TABLE IF NOT EXISTS host_cli_versions (
+			provider TEXT NOT NULL,
+			host_id TEXT NOT NULL,
+			host_role TEXT NOT NULL DEFAULT 'agent',
+			cli_binary TEXT NOT NULL DEFAULT '',
+			binary_path TEXT NOT NULL DEFAULT '',
+			resolved_path TEXT NOT NULL DEFAULT '',
+			environment TEXT NOT NULL DEFAULT '',
+			install_source TEXT NOT NULL DEFAULT '',
+			raw_output TEXT NOT NULL DEFAULT '',
+			installed_version TEXT NOT NULL DEFAULT '',
+			update_hint TEXT NOT NULL DEFAULT '',
+			reported_at INTEGER NOT NULL,
+			PRIMARY KEY (provider, host_id)
+		);`,
+
+		`CREATE TABLE IF NOT EXISTS quota_period_history (
+			provider TEXT NOT NULL,
+			bucket_group TEXT NOT NULL DEFAULT 'default',
+			period_type TEXT NOT NULL,
+			period_key TEXT NOT NULL,
+			start_at INTEGER NOT NULL,
+			end_at INTEGER NOT NULL,
+			peak_used_pct REAL NOT NULL DEFAULT 0,
+			snapshot_count INTEGER NOT NULL DEFAULT 0,
+			five_hour_cycles_active INTEGER NOT NULL DEFAULT 0,
+			monthly_maxed_out INTEGER NOT NULL DEFAULT 0,
+			finalized_at INTEGER NOT NULL,
+			PRIMARY KEY (provider, bucket_group, period_type, period_key)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_quota_period_history_end ON quota_period_history(provider, bucket_group, period_type, end_at DESC);`,
+
+		`CREATE TABLE IF NOT EXISTS quota_special_resets (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			ts INTEGER NOT NULL,
+			provider TEXT NOT NULL,
+			bucket_group TEXT NOT NULL DEFAULT 'default',
+			window_type TEXT NOT NULL,
+			reset_kind TEXT NOT NULL,
+			confidence TEXT NOT NULL DEFAULT 'inferred',
+			prev_used_pct REAL NOT NULL DEFAULT 0,
+			new_used_pct REAL NOT NULL DEFAULT 0,
+			freed_pct REAL NOT NULL DEFAULT 0,
+			prev_reset_at INTEGER,
+			new_reset_at INTEGER,
+			early_by_hours REAL NOT NULL DEFAULT 0,
+			prev_credits_count INTEGER NOT NULL DEFAULT 0,
+			new_credits_count INTEGER NOT NULL DEFAULT 0,
+			credit_summary TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL DEFAULT '',
+			note TEXT NOT NULL DEFAULT '',
+			UNIQUE(provider, bucket_group, window_type, ts)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_special_resets_ts ON quota_special_resets(ts DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_special_resets_prov_bucket ON quota_special_resets(provider, bucket_group, ts DESC);`,
+
+		`CREATE TABLE IF NOT EXISTS derived_insights (
+			key TEXT PRIMARY KEY,
+			schema_version INTEGER NOT NULL DEFAULT 1,
+			computed_at INTEGER NOT NULL,
+			engine TEXT NOT NULL DEFAULT 'polars+numpy+scipy',
+			payload_json TEXT NOT NULL
 		);`,
 
 		`CREATE TABLE IF NOT EXISTS alerts_log (
@@ -236,6 +332,12 @@ func (s *Store) migrate() error {
 		`ALTER TABLE alerts_log ADD COLUMN bucket_group TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE alerts_log ADD COLUMN hold_until INTEGER;`,
 		`ALTER TABLE activity_logs ADD COLUMN acknowledged_at INTEGER;`,
+		`ALTER TABLE provider_health ADD COLUMN checked_host_id TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE host_cli_versions ADD COLUMN binary_path TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE host_cli_versions ADD COLUMN resolved_path TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE host_cli_versions ADD COLUMN environment TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE host_cli_versions ADD COLUMN install_source TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE host_cli_versions ADD COLUMN raw_output TEXT NOT NULL DEFAULT '';`,
 	} {
 		_, _ = s.db.Exec(alter)
 	}
@@ -517,6 +619,30 @@ func (s *Store) SumAllExternalUsageTotals() ([]ExternalUsageEvent, error) {
 	return out, rows.Err()
 }
 
+// SumExternalUsageSinceByBucket returns range-scoped external usage totals by (provider, bucket_group, window_type).
+func (s *Store) SumExternalUsageSinceByBucket(since time.Time) ([]ExternalUsageEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`
+		SELECT provider, bucket_group, window_type, COALESCE(SUM(delta_pct), 0)
+		FROM external_usage_events
+		WHERE ts >= ?
+		GROUP BY provider, bucket_group, window_type`, since.UTC().Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ExternalUsageEvent
+	for rows.Next() {
+		var e ExternalUsageEvent
+		if err := rows.Scan(&e.Provider, &e.BucketGroup, &e.WindowType, &e.DeltaPct); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 // GetModelWeight fetches the learned weight for (provider, model, effort).
 func (s *Store) GetModelWeight(provider, model, effort string) (*ModelWeight, error) {
 	s.mu.Lock()
@@ -629,6 +755,163 @@ func (s *Store) UpsertProviderWindowRatio(r ProviderWindowRatio) error {
 	return err
 }
 
+// ListProviderWindowRatios returns all legacy/summary provider window ratios.
+func (s *Store) ListProviderWindowRatios() ([]ProviderWindowRatio, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`
+		SELECT provider, bucket_group, weekly_pct_per_full_5h, samples_seen, confidence, updated_at
+		FROM provider_window_ratios ORDER BY provider, bucket_group`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ProviderWindowRatio
+	for rows.Next() {
+		var r ProviderWindowRatio
+		var updated int64
+		if err := rows.Scan(&r.Provider, &r.BucketGroup, &r.WeeklyPctPer5h, &r.SamplesSeen, &r.Confidence, &updated); err != nil {
+			return nil, err
+		}
+		r.UpdatedAt = time.Unix(updated, 0).UTC()
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// InsertWindowRatioSample records an individual observed conversion ratio between two quota windows.
+func (s *Store) InsertWindowRatioSample(sample WindowRatioSample) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sample.BucketGroup == "" {
+		sample.BucketGroup = "default"
+	}
+	if sample.StepPrecision <= 0 {
+		sample.StepPrecision = 1.0
+	}
+	if sample.Source == "" {
+		sample.Source = "intra_poll"
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO window_ratio_samples (ts, provider, bucket_group, pair_type, delta_num, delta_den, ratio_per_100, step_precision, source)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sample.TS.UTC().Unix(), sample.Provider, sample.BucketGroup, sample.PairType,
+		sample.DeltaNum, sample.DeltaDen, sample.RatioPer100, sample.StepPrecision, sample.Source)
+	return err
+}
+
+// ListWindowRatioSamples returns the most recent ratio samples for (provider, bucketGroup, pairType), ordered newest first.
+func (s *Store) ListWindowRatioSamples(provider, bucketGroup, pairType string, limit int) ([]WindowRatioSample, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if bucketGroup == "" {
+		bucketGroup = "default"
+	}
+	if limit <= 0 {
+		limit = 40
+	}
+	rows, err := s.db.Query(`
+		SELECT id, ts, provider, bucket_group, pair_type, delta_num, delta_den, ratio_per_100, step_precision, source
+		FROM window_ratio_samples
+		WHERE provider = ? AND bucket_group = ? AND (? = '' OR pair_type = ?)
+		ORDER BY ts DESC, id DESC
+		LIMIT ?`, provider, bucketGroup, pairType, pairType, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []WindowRatioSample
+	for rows.Next() {
+		var r WindowRatioSample
+		var ts int64
+		if err := rows.Scan(&r.ID, &ts, &r.Provider, &r.BucketGroup, &r.PairType, &r.DeltaNum, &r.DeltaDen, &r.RatioPer100, &r.StepPrecision, &r.Source); err != nil {
+			return nil, err
+		}
+		r.TS = time.Unix(ts, 0).UTC()
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// DeleteWindowRatioData clears learned ratio samples, cycle baselines, and cached window ratio for a bucket.
+func (s *Store) DeleteWindowRatioData(provider, bucketGroup string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if bucketGroup == "" {
+		bucketGroup = "default"
+	}
+	if _, err := s.db.Exec(`DELETE FROM window_ratio_samples WHERE provider = ? AND bucket_group = ?`, provider, bucketGroup); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM window_cycle_baselines WHERE provider = ? AND bucket_group = ?`, provider, bucketGroup); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM provider_window_ratios WHERE provider = ? AND bucket_group = ?`, provider, bucketGroup)
+	return err
+}
+
+// GetWindowCycleBaseline fetches the active cycle baseline for (provider, bucketGroup, windowType).
+func (s *Store) GetWindowCycleBaseline(provider, bucketGroup, windowType string) (*WindowCycleBaseline, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if bucketGroup == "" {
+		bucketGroup = "default"
+	}
+	var b WindowCycleBaseline
+	var resetAt sql.NullInt64
+	var started int64
+	var emitted int
+	err := s.db.QueryRow(`
+		SELECT provider, bucket_group, window_type, window_reset_at, started_at,
+		       start_5h_pct, start_weekly_pct, start_monthly_pct,
+		       peak_5h_pct, peak_weekly_pct, peak_monthly_pct, sample_emitted
+		FROM window_cycle_baselines
+		WHERE provider = ? AND bucket_group = ? AND window_type = ?`,
+		provider, bucketGroup, windowType).Scan(
+		&b.Provider, &b.BucketGroup, &b.WindowType, &resetAt, &started,
+		&b.Start5hPct, &b.StartWeeklyPct, &b.StartMonthlyPct,
+		&b.Peak5hPct, &b.PeakWeeklyPct, &b.PeakMonthlyPct, &emitted)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	b.WindowResetAt = nullIntToTimePtr(resetAt)
+	b.StartedAt = time.Unix(started, 0).UTC()
+	b.SampleEmitted = emitted == 1
+	return &b, nil
+}
+
+// UpsertWindowCycleBaseline persists the active cycle baseline for (provider, bucketGroup, windowType).
+func (s *Store) UpsertWindowCycleBaseline(b WindowCycleBaseline) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if b.BucketGroup == "" {
+		b.BucketGroup = "default"
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO window_cycle_baselines (
+			provider, bucket_group, window_type, window_reset_at, started_at,
+			start_5h_pct, start_weekly_pct, start_monthly_pct,
+			peak_5h_pct, peak_weekly_pct, peak_monthly_pct, sample_emitted
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(provider, bucket_group, window_type) DO UPDATE SET
+			window_reset_at=excluded.window_reset_at,
+			started_at=excluded.started_at,
+			start_5h_pct=excluded.start_5h_pct,
+			start_weekly_pct=excluded.start_weekly_pct,
+			start_monthly_pct=excluded.start_monthly_pct,
+			peak_5h_pct=excluded.peak_5h_pct,
+			peak_weekly_pct=excluded.peak_weekly_pct,
+			peak_monthly_pct=excluded.peak_monthly_pct,
+			sample_emitted=excluded.sample_emitted`,
+		b.Provider, b.BucketGroup, b.WindowType, timePtrUnix(b.WindowResetAt), b.StartedAt.UTC().Unix(),
+		b.Start5hPct, b.StartWeeklyPct, b.StartMonthlyPct,
+		b.Peak5hPct, b.PeakWeeklyPct, b.PeakMonthlyPct, boolToInt(b.SampleEmitted))
+	return err
+}
+
 // GetProviderHealth fetches health status for a provider (returns default healthy struct if missing).
 func (s *Store) GetProviderHealth(provider string) (ProviderHealth, error) {
 	s.mu.Lock()
@@ -638,10 +921,10 @@ func (s *Store) GetProviderHealth(provider string) (ProviderHealth, error) {
 	var lastPoll, lastSuccess, lastVer sql.NullInt64
 	err := s.db.QueryRow(`
 		SELECT provider, auth_ok, circuit_open, last_poll_at, last_success_at, last_error,
-		       schema_drift_detected, installed_cli_version, latest_cli_version, update_available, last_version_check_at
+		       schema_drift_detected, installed_cli_version, latest_cli_version, update_available, last_version_check_at, checked_host_id
 		FROM provider_health WHERE provider = ?`, provider).Scan(
 		&h.Provider, &authOK, &circuitOpen, &lastPoll, &lastSuccess, &h.LastError,
-		&schemaDrift, &h.InstalledCLIVersion, &h.LatestCLIVersion, &updateAvail, &lastVer)
+		&schemaDrift, &h.InstalledCLIVersion, &h.LatestCLIVersion, &updateAvail, &lastVer, &h.CheckedHostID)
 	if err == sql.ErrNoRows {
 		return ProviderHealth{Provider: provider, AuthOK: true}, nil
 	}
@@ -665,8 +948,8 @@ func (s *Store) UpsertProviderHealth(h ProviderHealth) error {
 	_, err := s.db.Exec(`
 		INSERT INTO provider_health (
 			provider, auth_ok, circuit_open, last_poll_at, last_success_at, last_error,
-			schema_drift_detected, installed_cli_version, latest_cli_version, update_available, last_version_check_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			schema_drift_detected, installed_cli_version, latest_cli_version, update_available, last_version_check_at, checked_host_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(provider) DO UPDATE SET
 			auth_ok=excluded.auth_ok,
 			circuit_open=excluded.circuit_open,
@@ -677,11 +960,12 @@ func (s *Store) UpsertProviderHealth(h ProviderHealth) error {
 			installed_cli_version=excluded.installed_cli_version,
 			latest_cli_version=excluded.latest_cli_version,
 			update_available=excluded.update_available,
-			last_version_check_at=excluded.last_version_check_at`,
+			last_version_check_at=excluded.last_version_check_at,
+			checked_host_id=excluded.checked_host_id`,
 		h.Provider, boolToInt(h.AuthOK), boolToInt(h.CircuitOpen),
 		timePtrUnix(h.LastPollAt), timePtrUnix(h.LastSuccessAt), h.LastError,
 		boolToInt(h.SchemaDriftDetected), h.InstalledCLIVersion, h.LatestCLIVersion,
-		boolToInt(h.UpdateAvailable), timePtrUnix(h.LastVersionCheckAt))
+		boolToInt(h.UpdateAvailable), timePtrUnix(h.LastVersionCheckAt), h.CheckedHostID)
 	return err
 }
 
@@ -691,7 +975,7 @@ func (s *Store) ListProviderHealth() ([]ProviderHealth, error) {
 	defer s.mu.Unlock()
 	rows, err := s.db.Query(`
 		SELECT provider, auth_ok, circuit_open, last_poll_at, last_success_at, last_error,
-		       schema_drift_detected, installed_cli_version, latest_cli_version, update_available, last_version_check_at
+		       schema_drift_detected, installed_cli_version, latest_cli_version, update_available, last_version_check_at, checked_host_id
 		FROM provider_health ORDER BY provider ASC`)
 	if err != nil {
 		return nil, err
@@ -704,7 +988,7 @@ func (s *Store) ListProviderHealth() ([]ProviderHealth, error) {
 		var lastPoll, lastSuccess, lastVer sql.NullInt64
 		if err := rows.Scan(
 			&h.Provider, &authOK, &circuitOpen, &lastPoll, &lastSuccess, &h.LastError,
-			&schemaDrift, &h.InstalledCLIVersion, &h.LatestCLIVersion, &updateAvail, &lastVer,
+			&schemaDrift, &h.InstalledCLIVersion, &h.LatestCLIVersion, &updateAvail, &lastVer, &h.CheckedHostID,
 		); err != nil {
 			return nil, err
 		}
@@ -716,6 +1000,150 @@ func (s *Store) ListProviderHealth() ([]ProviderHealth, error) {
 		h.LastSuccessAt = nullIntToTimePtr(lastSuccess)
 		h.LastVersionCheckAt = nullIntToTimePtr(lastVer)
 		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// UpsertHostCLIVersion records the installed CLI version and provenance for a specific machine and provider.
+func (s *Store) UpsertHostCLIVersion(v HostCLIVersion) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if strings.TrimSpace(v.Provider) == "" || strings.TrimSpace(v.HostID) == "" {
+		return nil
+	}
+	if v.HostRole == "" {
+		v.HostRole = "agent"
+	}
+	if v.ReportedAt.IsZero() {
+		v.ReportedAt = time.Now().UTC()
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO host_cli_versions (
+			provider, host_id, host_role, cli_binary, binary_path, resolved_path,
+			environment, install_source, raw_output, installed_version, update_hint, reported_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(provider, host_id) DO UPDATE SET
+			host_role=excluded.host_role,
+			cli_binary=CASE WHEN excluded.cli_binary != '' THEN excluded.cli_binary ELSE host_cli_versions.cli_binary END,
+			binary_path=CASE WHEN excluded.binary_path != '' THEN excluded.binary_path ELSE host_cli_versions.binary_path END,
+			resolved_path=CASE WHEN excluded.resolved_path != '' THEN excluded.resolved_path ELSE host_cli_versions.resolved_path END,
+			environment=CASE WHEN excluded.environment != '' THEN excluded.environment ELSE host_cli_versions.environment END,
+			install_source=CASE WHEN excluded.install_source != '' THEN excluded.install_source ELSE host_cli_versions.install_source END,
+			raw_output=CASE WHEN excluded.raw_output != '' THEN excluded.raw_output ELSE host_cli_versions.raw_output END,
+			installed_version=CASE WHEN excluded.installed_version != '' THEN excluded.installed_version ELSE host_cli_versions.installed_version END,
+			update_hint=CASE WHEN excluded.update_hint != '' THEN excluded.update_hint ELSE host_cli_versions.update_hint END,
+			reported_at=excluded.reported_at`,
+		strings.ToLower(strings.TrimSpace(v.Provider)),
+		strings.TrimSpace(v.HostID),
+		v.HostRole,
+		strings.TrimSpace(v.CLIBinary),
+		strings.TrimSpace(v.BinaryPath),
+		strings.TrimSpace(v.ResolvedPath),
+		strings.TrimSpace(v.Environment),
+		strings.TrimSpace(v.InstallSource),
+		strings.TrimSpace(v.RawOutput),
+		strings.TrimSpace(v.InstalledVersion),
+		strings.TrimSpace(v.UpdateHint),
+		v.ReportedAt.UTC().Unix(),
+	)
+	return err
+}
+
+// ListHostCLIVersions returns per-machine CLI versions (filtered by provider when non-empty).
+func (s *Store) ListHostCLIVersions(provider string) ([]HostCLIVersion, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := strings.ToLower(strings.TrimSpace(provider))
+	rows, err := s.db.Query(`
+		SELECT provider, host_id, host_role, cli_binary, binary_path, resolved_path,
+		       environment, install_source, raw_output, installed_version, update_hint, reported_at
+		FROM host_cli_versions
+		WHERE (? = '' OR provider = ?)
+		ORDER BY provider ASC, CASE WHEN host_role = 'hub' THEN 0 ELSE 1 END ASC, host_id ASC`, p, p)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []HostCLIVersion
+	for rows.Next() {
+		var v HostCLIVersion
+		var ts int64
+		if err := rows.Scan(
+			&v.Provider, &v.HostID, &v.HostRole, &v.CLIBinary, &v.BinaryPath, &v.ResolvedPath,
+			&v.Environment, &v.InstallSource, &v.RawOutput, &v.InstalledVersion, &v.UpdateHint, &ts,
+		); err != nil {
+			return nil, err
+		}
+		v.ReportedAt = time.Unix(ts, 0).UTC()
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// UpsertQuotaPeriodRecord archives or updates a completed weekly or monthly quota cycle.
+func (s *Store) UpsertQuotaPeriodRecord(r QuotaPeriodRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.BucketGroup == "" {
+		r.BucketGroup = "default"
+	}
+	if r.FinalizedAt.IsZero() {
+		r.FinalizedAt = time.Now().UTC()
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO quota_period_history (
+			provider, bucket_group, period_type, period_key, start_at, end_at,
+			peak_used_pct, snapshot_count, five_hour_cycles_active, monthly_maxed_out, finalized_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(provider, bucket_group, period_type, period_key) DO UPDATE SET
+			start_at=MIN(quota_period_history.start_at, excluded.start_at),
+			end_at=MAX(quota_period_history.end_at, excluded.end_at),
+			peak_used_pct=MAX(quota_period_history.peak_used_pct, excluded.peak_used_pct),
+			snapshot_count=MAX(quota_period_history.snapshot_count, excluded.snapshot_count),
+			five_hour_cycles_active=MAX(quota_period_history.five_hour_cycles_active, excluded.five_hour_cycles_active),
+			monthly_maxed_out=MAX(quota_period_history.monthly_maxed_out, excluded.monthly_maxed_out),
+			finalized_at=excluded.finalized_at`,
+		r.Provider, r.BucketGroup, r.PeriodType, r.PeriodKey,
+		r.StartAt.UTC().Unix(), r.EndAt.UTC().Unix(),
+		r.PeakUsedPct, r.SnapshotCount, r.FiveHourCyclesActive, boolToInt(r.MonthlyMaxedOut),
+		r.FinalizedAt.UTC().Unix(),
+	)
+	return err
+}
+
+// ListQuotaPeriodRecords returns archived period records ordered newest first.
+func (s *Store) ListQuotaPeriodRecords(provider, bucketGroup, periodType string) ([]QuotaPeriodRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`
+		SELECT provider, bucket_group, period_type, period_key, start_at, end_at,
+		       peak_used_pct, snapshot_count, five_hour_cycles_active, monthly_maxed_out, finalized_at
+		FROM quota_period_history
+		WHERE (? = '' OR provider = ?)
+		  AND (? = '' OR bucket_group = ?)
+		  AND (? = '' OR period_type = ?)
+		ORDER BY end_at DESC, period_key DESC`,
+		provider, provider, bucketGroup, bucketGroup, periodType, periodType)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []QuotaPeriodRecord
+	for rows.Next() {
+		var r QuotaPeriodRecord
+		var startU, endU, finU int64
+		var maxed int
+		if err := rows.Scan(
+			&r.Provider, &r.BucketGroup, &r.PeriodType, &r.PeriodKey,
+			&startU, &endU, &r.PeakUsedPct, &r.SnapshotCount, &r.FiveHourCyclesActive, &maxed, &finU,
+		); err != nil {
+			return nil, err
+		}
+		r.StartAt = time.Unix(startU, 0).UTC()
+		r.EndAt = time.Unix(endU, 0).UTC()
+		r.MonthlyMaxedOut = maxed == 1
+		r.FinalizedAt = time.Unix(finU, 0).UTC()
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }
@@ -1414,34 +1842,91 @@ func (s *Store) ListQuotaSnapshotsSince(since time.Time) ([]QuotaSnapshot, error
 
 // ListDailyTokenSeriesSince aggregates daily token counts and API value by (UTC date, provider).
 func (s *Store) ListDailyTokenSeriesSince(since time.Time) ([]DailyTokenPoint, error) {
+	return s.ListDailyTokenSeriesSinceInLocation(since, time.UTC)
+}
+
+// ListDailyTokenSeriesSinceInLocation aggregates daily token counts and API value by (local date in loc, provider).
+func (s *Store) ListDailyTokenSeriesSinceInLocation(since time.Time, loc *time.Location) ([]DailyTokenPoint, error) {
+	if loc == nil {
+		loc = time.UTC
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if loc == time.UTC {
+		rows, err := s.db.Query(`
+			SELECT strftime('%Y-%m-%d', ts, 'unixepoch') AS day,
+			       provider,
+			       COALESCE(SUM(input_tokens), 0),
+			       COALESCE(SUM(cached_input_tokens), 0),
+			       COALESCE(SUM(output_tokens), 0),
+			       COALESCE(SUM(reasoning_tokens), 0),
+			       COALESCE(SUM(input_tokens + cached_input_tokens + output_tokens + reasoning_tokens), 0),
+			       COALESCE(SUM(api_equiv_usd), 0)
+			FROM usage_events
+			WHERE ts >= ?
+			GROUP BY day, provider
+			ORDER BY day ASC, provider ASC`, since.UTC().Unix())
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []DailyTokenPoint
+		for rows.Next() {
+			var p DailyTokenPoint
+			if err := rows.Scan(&p.Date, &p.Provider, &p.Input, &p.Cached, &p.Output, &p.Reasoning, &p.Total, &p.APIUSD); err != nil {
+				return nil, err
+			}
+			out = append(out, p)
+		}
+		return out, rows.Err()
+	}
+
 	rows, err := s.db.Query(`
-		SELECT strftime('%Y-%m-%d', ts, 'unixepoch') AS day,
-		       provider,
-		       COALESCE(SUM(input_tokens), 0),
-		       COALESCE(SUM(cached_input_tokens), 0),
-		       COALESCE(SUM(output_tokens), 0),
-		       COALESCE(SUM(reasoning_tokens), 0),
-		       COALESCE(SUM(input_tokens + cached_input_tokens + output_tokens + reasoning_tokens), 0),
-		       COALESCE(SUM(api_equiv_usd), 0)
+		SELECT ts, provider, input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, api_equiv_usd
 		FROM usage_events
-		WHERE ts >= ?
-		GROUP BY day, provider
-		ORDER BY day ASC, provider ASC`, since.UTC().Unix())
+		WHERE ts >= ?`, since.UTC().Unix())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []DailyTokenPoint
+
+	type dayProvKey struct{ date, provider string }
+	agg := map[dayProvKey]*DailyTokenPoint{}
 	for rows.Next() {
-		var p DailyTokenPoint
-		if err := rows.Scan(&p.Date, &p.Provider, &p.Input, &p.Cached, &p.Output, &p.Reasoning, &p.Total, &p.APIUSD); err != nil {
+		var ts, inTok, cachedTok, outTok, reasonTok int64
+		var prov string
+		var apiUSD float64
+		if err := rows.Scan(&ts, &prov, &inTok, &cachedTok, &outTok, &reasonTok, &apiUSD); err != nil {
 			return nil, err
 		}
-		out = append(out, p)
+		day := time.Unix(ts, 0).In(loc).Format("2006-01-02")
+		k := dayProvKey{day, prov}
+		pt, ok := agg[k]
+		if !ok {
+			pt = &DailyTokenPoint{Date: day, Provider: prov}
+			agg[k] = pt
+		}
+		pt.Input += inTok
+		pt.Cached += cachedTok
+		pt.Output += outTok
+		pt.Reasoning += reasonTok
+		pt.Total += inTok + cachedTok + outTok + reasonTok
+		pt.APIUSD += apiUSD
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]DailyTokenPoint, 0, len(agg))
+	for _, pt := range agg {
+		out = append(out, *pt)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Date != out[j].Date {
+			return out[i].Date < out[j].Date
+		}
+		return out[i].Provider < out[j].Provider
+	})
+	return out, nil
 }
 
 // HasOfficialQuotaSnapshot reports whether provider has at least one non-local_jsonl quota snapshot.
@@ -1867,4 +2352,183 @@ func nullIntToTimePtr(v sql.NullInt64) *time.Time {
 	}
 	t := time.Unix(v.Int64, 0).UTC()
 	return &t
+}
+
+// UpsertDerivedInsight stores or replaces a precomputed JSON insight bundle by key.
+func (s *Store) UpsertDerivedInsight(ins DerivedInsight) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ins.SchemaVersion <= 0 {
+		ins.SchemaVersion = 1
+	}
+	if ins.ComputedAt.IsZero() {
+		ins.ComputedAt = time.Now().UTC()
+	}
+	if ins.Engine == "" {
+		ins.Engine = "polars+numpy+scipy"
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO derived_insights (key, schema_version, computed_at, engine, payload_json)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET
+			schema_version = excluded.schema_version,
+			computed_at = excluded.computed_at,
+			engine = excluded.engine,
+			payload_json = excluded.payload_json`,
+		ins.Key, ins.SchemaVersion, ins.ComputedAt.UTC().Unix(), ins.Engine, ins.PayloadJSON,
+	)
+	return err
+}
+
+// GetDerivedInsight returns the precomputed insight for key, or nil if absent.
+func (s *Store) GetDerivedInsight(key string) (*DerivedInsight, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ins DerivedInsight
+	var ts int64
+	err := s.db.QueryRow(`
+		SELECT key, schema_version, computed_at, engine, payload_json
+		FROM derived_insights WHERE key = ?`, key,
+	).Scan(&ins.Key, &ins.SchemaVersion, &ts, &ins.Engine, &ins.PayloadJSON)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ins.ComputedAt = time.Unix(ts, 0).UTC()
+	return &ins, nil
+}
+
+// InsertSpecialReset stores an unscheduled largest-window reset event idempotently (deduped by provider, bucket, window, ts).
+func (s *Store) InsertSpecialReset(ev SpecialResetEvent) (bool, int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ev.TS.IsZero() {
+		ev.TS = time.Now().UTC()
+	}
+	if ev.BucketGroup == "" {
+		ev.BucketGroup = "default"
+	}
+	if ev.Confidence == "" {
+		ev.Confidence = "inferred"
+	}
+	res, err := s.db.Exec(`
+		INSERT OR IGNORE INTO quota_special_resets (
+			ts, provider, bucket_group, window_type, reset_kind, confidence,
+			prev_used_pct, new_used_pct, freed_pct, prev_reset_at, new_reset_at,
+			early_by_hours, prev_credits_count, new_credits_count, credit_summary, reason, note
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ev.TS.UTC().Unix(), ev.Provider, ev.BucketGroup, ev.WindowType, ev.ResetKind, ev.Confidence,
+		ev.PrevUsedPct, ev.NewUsedPct, ev.FreedPct, timePtrUnix(ev.PrevResetAt), timePtrUnix(ev.NewResetAt),
+		ev.EarlyByHours, ev.PrevCreditsCount, ev.NewCreditsCount, ev.CreditSummary, ev.Reason, ev.Note,
+	)
+	if err != nil {
+		return false, 0, err
+	}
+	aff, _ := res.RowsAffected()
+	if aff == 0 {
+		return false, 0, nil
+	}
+	id, _ := res.LastInsertId()
+	return true, id, nil
+}
+
+// ListSpecialResets returns special reset events filtered by optional provider, bucket, and since cutoff (newest first).
+func (s *Store) ListSpecialResets(provider, bucketGroup string, since time.Time, limit int) ([]SpecialResetEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	q := `SELECT id, ts, provider, bucket_group, window_type, reset_kind, confidence,
+		prev_used_pct, new_used_pct, freed_pct, prev_reset_at, new_reset_at,
+		early_by_hours, prev_credits_count, new_credits_count, credit_summary, reason, note
+		FROM quota_special_resets WHERE 1=1`
+	var args []any
+	if provider != "" {
+		q += ` AND provider = ?`
+		args = append(args, provider)
+	}
+	if bucketGroup != "" {
+		q += ` AND bucket_group = ?`
+		args = append(args, bucketGroup)
+	}
+	if !since.IsZero() {
+		q += ` AND ts >= ?`
+		args = append(args, since.UTC().Unix())
+	}
+	q += ` ORDER BY ts DESC, id DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SpecialResetEvent
+	for rows.Next() {
+		ev, err := scanSpecialReset(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+// UpdateSpecialResetClassification allows reclassifying a special reset (e.g., inferred -> goodwill or user_credit) and adding a note.
+func (s *Store) UpdateSpecialResetClassification(id int64, resetKind, note string) (*SpecialResetEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`
+		UPDATE quota_special_resets
+		SET reset_kind = ?, confidence = 'manual', note = ?
+		WHERE id = ?`,
+		resetKind, note, id,
+	)
+	if err != nil {
+		return nil, err
+	}
+	aff, _ := res.RowsAffected()
+	if aff == 0 {
+		return nil, sql.ErrNoRows
+	}
+	row := s.db.QueryRow(`
+		SELECT id, ts, provider, bucket_group, window_type, reset_kind, confidence,
+			prev_used_pct, new_used_pct, freed_pct, prev_reset_at, new_reset_at,
+			early_by_hours, prev_credits_count, new_credits_count, credit_summary, reason, note
+		FROM quota_special_resets WHERE id = ?`, id)
+	ev, err := scanSpecialReset(row)
+	if err != nil {
+		return nil, err
+	}
+	return &ev, nil
+}
+
+// CountSpecialResets returns the total number of persisted special reset records.
+func (s *Store) CountSpecialResets() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM quota_special_resets`).Scan(&n)
+	return n, err
+}
+
+func scanSpecialReset(row rowScanner) (SpecialResetEvent, error) {
+	var ev SpecialResetEvent
+	var ts int64
+	var prevReset, newReset sql.NullInt64
+	err := row.Scan(
+		&ev.ID, &ts, &ev.Provider, &ev.BucketGroup, &ev.WindowType, &ev.ResetKind, &ev.Confidence,
+		&ev.PrevUsedPct, &ev.NewUsedPct, &ev.FreedPct, &prevReset, &newReset,
+		&ev.EarlyByHours, &ev.PrevCreditsCount, &ev.NewCreditsCount, &ev.CreditSummary, &ev.Reason, &ev.Note,
+	)
+	if err != nil {
+		return ev, err
+	}
+	ev.TS = time.Unix(ts, 0).UTC()
+	ev.PrevResetAt = nullIntToTimePtr(prevReset)
+	ev.NewResetAt = nullIntToTimePtr(newReset)
+	return ev, nil
 }
