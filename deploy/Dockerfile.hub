@@ -18,7 +18,6 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/ai-trac
 # Stage 3: Debian trixie-slim (glibc 2.41 matches modern rolling hosts for bind-mounted CLI binaries)
 FROM debian:trixie-slim
 ARG INSTALL_CODEX=false
-ARG INSTALL_AGY=false
 ARG INSTALL_OPENCODE=false
 ARG INSTALL_CLAUDE=false
 ARG PUID=1000

@@ -25,7 +25,6 @@ services:
       dockerfile: deploy/Dockerfile.hub
       args:
         INSTALL_CODEX: ${INSTALL_CODEX:-false}
-        INSTALL_AGY: ${INSTALL_AGY:-false}
         INSTALL_OPENCODE: ${INSTALL_OPENCODE:-false}
         INSTALL_CLAUDE: ${INSTALL_CLAUDE:-false}
         PUID: ${PUID:-1000}
@@ -36,6 +35,8 @@ services:
     environment:
       TZ: ${TZ:-UTC}
       HOME: /home/tracker
+      AI_TRACKER_HUB_HOST_ID: ${AI_TRACKER_HUB_HOST_ID:-}
+      AI_TRACKER_LOCAL_SCAN: ${AI_TRACKER_LOCAL_SCAN:-true}
       HUB_INGEST_TOKEN: ${HUB_INGEST_TOKEN:-}
       OPENCODE_GO_API_KEY: ${OPENCODE_GO_API_KEY:-}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
@@ -48,12 +49,12 @@ services:
       - hub_data:/data
       - ${CONFIG_FILE:-../config.example.yaml}:/etc/ai-tracker/config.yaml:ro
       # Mount only the provider auth/state directories you use (override paths in .env)
-      - ${CODEX_AUTH_DIR:-./data/empty-codex}:/home/tracker/.codex
-      - ${GEMINI_AUTH_DIR:-./data/empty-gemini}:/home/tracker/.gemini
-      - ${OPENCODE_DATA_DIR:-./data/empty-opencode}:/home/tracker/.local/share/opencode:ro
+      - ${CODEX_AUTH_DIR:-./empty/codex}:/home/tracker/.codex
+      - ${GEMINI_AUTH_DIR:-./empty/gemini}:/home/tracker/.gemini
+      - ${OPENCODE_DATA_DIR:-./empty/opencode}:/home/tracker/.local/share/opencode:ro
       # Hermes dir mounted rw only so SQLite WAL read-only open can coordinate shm locks without copying 200MB+.
-      - ${HERMES_DATA_DIR:-./data/empty-hermes}:/mnt/hermes
-      - ${CLAUDE_AUTH_DIR:-./data/empty-claude}:/home/tracker/.claude:ro
+      - ${HERMES_DATA_DIR:-./empty/hermes}:/mnt/hermes
+      - ${CLAUDE_AUTH_DIR:-./empty/claude}:/home/tracker/.claude:ro
     expose:
       - "8080"
 

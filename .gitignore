@@ -17,6 +17,8 @@ deploy/docker-compose.override.yaml
 *.sqlite*
 data/
 deploy/data/
+deploy/empty/*/*
+!deploy/empty/*/.gitkeep
 *.log
 
 # Build, test & audit artifacts
