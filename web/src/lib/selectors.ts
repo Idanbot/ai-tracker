@@ -1,4 +1,4 @@
-import type { ActivityLog, ModelRow, ModelSortKey, SortDir } from './types';
+import type { ActivityLog, BucketView, ModelRow, ModelSortKey, SortDir } from './types';
 
 export interface ModelOption {
 	key: string;
@@ -141,4 +141,39 @@ export function countProviderLogIssues(
 		else if (lg.level === 'warn') warns++;
 	}
 	return { errors, warns };
+}
+
+/**
+ * Mirrors backend analytics.EventMatchesBucket so multi-bucket providers (e.g. Antigravity
+ * gemini-models vs claude-and-gpt-models) map models to their exact quota bucket.
+ */
+export function eventMatchesBucket(provider: string, bucketGroup: string, model: string): boolean {
+	if (provider.toLowerCase() !== 'antigravity') return true;
+	const m = model.trim().toLowerCase();
+	const b = bucketGroup.trim().toLowerCase();
+	const isClaudeOrGPT =
+		m.includes('claude') ||
+		m.includes('gpt') ||
+		m.includes('opus') ||
+		m.includes('sonnet') ||
+		m.includes('haiku') ||
+		m.includes('fable') ||
+		m.startsWith('o1') ||
+		m.startsWith('o3') ||
+		m.startsWith('o4');
+	if (b.includes('claude') || b.includes('gpt')) return isClaudeOrGPT;
+	if (b.includes('gemini')) return !isClaudeOrGPT;
+	return true;
+}
+
+export function findBucketForModel(
+	buckets: BucketView[],
+	provider: string,
+	model: string
+): BucketView | null {
+	const exact = buckets.find(
+		(b) => b.provider === provider && eventMatchesBucket(provider, b.bucket_group, model)
+	);
+	if (exact) return exact;
+	return buckets.find((b) => b.provider === provider) ?? null;
 }

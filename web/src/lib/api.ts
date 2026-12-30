@@ -5,8 +5,13 @@ import type {
 	LogCounts,
 	MorningBriefConfig,
 	MorningBriefPreview,
+	PeriodHistoryPayload,
+	ProbabilisticAnalyticsResponse,
 	RangeID,
+	RatiosPayload,
 	RuntimeSettings,
+	SpecialResetEvent,
+	SpecialResetsSummary,
 	StaticChartsPayload,
 	SubscriptionPlan,
 	TimeseriesPayload
@@ -33,6 +38,41 @@ export const api = {
 	},
 	staticCharts: (signal?: AbortSignal) =>
 		fetchJSON<StaticChartsPayload>('/api/v1/static-charts', { signal }),
+	probabilisticAnalytics: (signal?: AbortSignal) =>
+		fetchJSON<ProbabilisticAnalyticsResponse>('/api/v1/analytics/probabilistic', { signal }),
+	refreshProbabilisticAnalytics: () =>
+		fetchJSON<ProbabilisticAnalyticsResponse>('/api/v1/analytics/refresh', { method: 'POST' }),
+	periodHistory: (opts?: { provider?: string; bucket?: string; limit?: number }) => {
+		const params = new URLSearchParams();
+		if (opts?.provider && opts.provider !== 'all') params.set('provider', opts.provider);
+		if (opts?.bucket && opts.bucket !== 'all') params.set('bucket', opts.bucket);
+		if (opts?.limit) params.set('limit', String(opts.limit));
+		const qs = params.toString();
+		return fetchJSON<PeriodHistoryPayload>(`/api/v1/history/periods${qs ? `?${qs}` : ''}`);
+	},
+	specialResets: (opts?: { provider?: string; bucket?: string; limit?: number }) => {
+		const params = new URLSearchParams();
+		if (opts?.provider && opts.provider !== 'all') params.set('provider', opts.provider);
+		if (opts?.bucket && opts.bucket !== 'all') params.set('bucket', opts.bucket);
+		if (opts?.limit) params.set('limit', String(opts.limit));
+		const qs = params.toString();
+		return fetchJSON<{ resets: SpecialResetEvent[]; summary: SpecialResetsSummary }>(
+			`/api/v1/resets/special${qs ? `?${qs}` : ''}`
+		);
+	},
+	updateSpecialReset: (
+		id: number,
+		reset_kind: 'goodwill' | 'user_credit' | 'early_unscheduled',
+		note = ''
+	) =>
+		fetchJSON<{ reset: SpecialResetEvent; summary: SpecialResetsSummary }>(
+			`/api/v1/resets/special/${id}`,
+			{
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ reset_kind, note })
+			}
+		),
 	logs: (level: string, provider: string, limit = 100, status = 'all') => {
 		const params = new URLSearchParams({ limit: String(limit), level, provider });
 		if (status && status !== 'all') params.set('status', status);
@@ -75,6 +115,12 @@ export const api = {
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify(settings)
 		}),
+	ratios: () => fetchJSON<RatiosPayload>('/api/v1/ratios'),
+	resetBucketRatios: (provider: string, bucket: string) =>
+		fetchJSON<RatiosPayload>(
+			`/api/v1/ratios/${encodeURIComponent(provider)}/${encodeURIComponent(bucket)}`,
+			{ method: 'DELETE' }
+		),
 	calibrate: (payload: Record<string, unknown>) =>
 		fetchJSON<unknown>('/api/v1/calibrate', {
 			method: 'POST',
@@ -83,6 +129,11 @@ export const api = {
 		}),
 	pollProvider: (provider: string) =>
 		fetchJSON<unknown>(`/api/v1/providers/${encodeURIComponent(provider)}/poll`, { method: 'POST' }),
+	checkProviderVersion: (provider: string) =>
+		fetchJSON<{ health?: unknown }>(
+			`/api/v1/providers/${encodeURIComponent(provider)}/check-version`,
+			{ method: 'POST' }
+		),
 	retryAuth: (provider: string) =>
 		fetchJSON<unknown>(`/api/v1/providers/${encodeURIComponent(provider)}/retry-auth`, {
 			method: 'POST'

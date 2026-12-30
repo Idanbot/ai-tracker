@@ -3,7 +3,9 @@ import {
 	countProviderLogIssues,
 	effortsForFilter,
 	effortsForModel,
+	eventMatchesBucket,
 	filterModelRows,
+	findBucketForModel,
 	findModelRow,
 	isIssueLog,
 	isUnackedIssueLog,
@@ -13,7 +15,7 @@ import {
 	uniqueModels,
 	uniqueProviders
 } from './selectors';
-import type { ActivityLog, ModelRow } from './types';
+import type { ActivityLog, BucketView, ModelRow } from './types';
 
 function makeRow(
 	provider: string,
@@ -180,5 +182,63 @@ describe('activity log issue selectors', () => {
 		expect(countProviderLogIssues(logs, 'codex')).toEqual({ errors: 0, warns: 1 });
 		expect(countProviderLogIssues(logs, 'opencode')).toEqual({ errors: 1, warns: 0 });
 		expect(countProviderLogIssues(logs, 'antigravity')).toEqual({ errors: 0, warns: 0 });
+	});
+});
+
+describe('bucket matching for multi-bucket providers', () => {
+	const makeBucket = (provider: string, bucket_group: string): BucketView => ({
+		provider,
+		display_name: provider,
+		bucket_group,
+		plan_type: 'pro',
+		source: 'official_poll',
+		last_updated_at: '2026-12-22T10:00:00Z',
+		has_5h_window: true,
+		used_5h_pct: 10,
+		estimated_5h_pct: 10,
+		idle_5h: false,
+		has_weekly_window: true,
+		used_weekly_pct: 20,
+		estimated_weekly_pct: 20,
+		has_monthly_window: false,
+		used_monthly_pct: 0,
+		external_5h_pct: 0,
+		external_weekly_pct: 0,
+		planner: {
+			has_5h_planner: true,
+			remaining_weekly_pct: 80,
+			target_remaining_pct: 5,
+			pct_to_burn: 75,
+			learned_weekly_pct_per_5h: 20,
+			confidence: 0.5,
+			confidence_label: 'medium',
+			exact_5h_blocks_needed: 3.75,
+			full_5h_resets_needed: 4,
+			realistic_5h_blocks_fit: 8,
+			hours_until_weekly_reset: 72,
+			underutilization_risk: false,
+			start_clock_nudge: false,
+			status_message: 'ok'
+		}
+	});
+
+	it('isolates Antigravity Gemini models vs Claude/GPT models accurately', () => {
+		expect(eventMatchesBucket('antigravity', 'gemini-models', 'gemini-4-neon')).toBe(true);
+		expect(eventMatchesBucket('antigravity', 'gemini-models', 'claude-5.5-opus')).toBe(false);
+		expect(eventMatchesBucket('antigravity', 'claude-and-gpt-models', 'claude-5.5-opus')).toBe(true);
+		expect(eventMatchesBucket('antigravity', 'claude-and-gpt-models', 'gemini-4-neon')).toBe(false);
+
+		const buckets = [
+			makeBucket('antigravity', 'gemini-models'),
+			makeBucket('antigravity', 'claude-and-gpt-models'),
+			makeBucket('codex', 'codex')
+		];
+		expect(findBucketForModel(buckets, 'antigravity', 'claude-5.5-sonnet')?.bucket_group).toBe(
+			'claude-and-gpt-models'
+		);
+		expect(findBucketForModel(buckets, 'antigravity', 'gemini-4-carbon')?.bucket_group).toBe(
+			'gemini-models'
+		);
+		expect(findBucketForModel(buckets, 'codex', 'gpt-6.3-astra')?.bucket_group).toBe('codex');
 	});
 });

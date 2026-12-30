@@ -11,6 +11,69 @@ export type ModelSortKey =
 	| 'active_hours'
 	| 'model';
 
+export interface RatioBand {
+	pair_type: string;
+	low_pct: number;
+	mid_pct: number;
+	high_pct: number;
+	inverse_low: number;
+	inverse_mid: number;
+	inverse_high: number;
+	prior_pct: number;
+	samples_seen: number;
+	cycle_samples: number;
+	total_delta_den: number;
+	confidence: number;
+	confidence_label: string;
+	source: string;
+}
+
+export interface BucketRatioProfile {
+	provider: string;
+	bucket_group: string;
+	five_h_to_weekly?: RatioBand;
+	weekly_to_monthly?: RatioBand;
+	five_h_to_monthly?: RatioBand;
+	implied_5h_to_monthly?: number;
+	triangle_divergence_pct?: number;
+	triangle_warning?: boolean;
+}
+
+export interface WindowRatioSample {
+	id: number;
+	ts: string;
+	provider: string;
+	bucket_group: string;
+	pair_type: string;
+	delta_num: number;
+	delta_den: number;
+	ratio_per_100: number;
+	step_precision: number;
+	source: string;
+}
+
+export interface BucketRatioDetail extends BucketRatioProfile {
+	display_name: string;
+	recent_samples: WindowRatioSample[];
+}
+
+export interface ModelWeight {
+	provider: string;
+	model: string;
+	effort: string;
+	pct_5h_per_1m_weighted: number;
+	pct_weekly_per_1m_weighted: number;
+	samples_seen: number;
+	confidence: number;
+	updated_at: string;
+}
+
+export interface RatiosPayload {
+	generated_at: string;
+	buckets: BucketRatioDetail[];
+	model_weights: ModelWeight[];
+}
+
 export interface WeeklyPlan {
 	has_5h_planner: boolean;
 	remaining_weekly_pct: number;
@@ -19,13 +82,65 @@ export interface WeeklyPlan {
 	learned_weekly_pct_per_5h: number;
 	confidence: number;
 	confidence_label: string;
+	ratio_5h_to_weekly?: RatioBand;
 	exact_5h_blocks_needed: number;
+	exact_5h_blocks_low?: number;
+	exact_5h_blocks_high?: number;
 	full_5h_resets_needed: number;
+	full_5h_resets_low?: number;
+	full_5h_resets_high?: number;
+	full_deplete_5h_blocks_low?: number;
+	full_deplete_5h_blocks_mid?: number;
+	full_deplete_5h_blocks_high?: number;
+	current_5h_remaining_frac?: number;
+	fresh_5h_blocks_low?: number;
+	fresh_5h_blocks_mid?: number;
+	fresh_5h_blocks_high?: number;
+	span_hours_needed?: number;
+	full_block_span_hours?: number;
+	est_coding_hours_needed?: number;
 	realistic_5h_blocks_fit: number;
+	total_capacity_5h_blocks?: number;
 	hours_until_weekly_reset: number;
+	feasibility?: 'on_target' | 'can_deplete' | 'tight' | 'impossible' | 'no_5h_cap' | 'no_weekly';
+	min_waste_at_reset_pct?: number;
+	expected_waste_at_reset_pct?: number;
+	required_weekly_pct_per_day?: number;
+	required_5h_blocks_per_day?: number;
 	underutilization_risk: boolean;
 	start_clock_nudge: boolean;
 	status_message: string;
+}
+
+export interface MonthlyPlan {
+	remaining_monthly_pct: number;
+	target_remaining_pct: number;
+	pct_to_burn: number;
+	monthly_pct_per_weekly: number;
+	ratio_weekly_to_monthly?: RatioBand;
+	ratio_5h_to_monthly?: RatioBand;
+	exact_weekly_chunks_needed: number;
+	exact_weekly_chunks_low: number;
+	exact_weekly_chunks_high: number;
+	full_weekly_chunks_needed: number;
+	full_weekly_chunks_low: number;
+	full_weekly_chunks_high: number;
+	exact_5h_blocks_low?: number;
+	exact_5h_blocks_mid?: number;
+	exact_5h_blocks_high?: number;
+	full_5h_blocks_low?: number;
+	full_5h_blocks_mid?: number;
+	full_5h_blocks_high?: number;
+	span_days_needed: number;
+	span_full_weeks: number;
+	span_remainder_days: number;
+	est_coding_hours_needed?: number;
+	weekly_cycles_fit: number;
+	max_burnable_before_reset_pct?: number;
+	weekly_cap_constrains: boolean;
+	min_waste_at_reset_pct: number;
+	feasibility: 'on_target' | 'can_deplete' | 'tight' | 'impossible';
+	hours_until_monthly_reset: number;
 }
 
 export interface BucketView {
@@ -46,6 +161,7 @@ export interface BucketView {
 	reset_weekly_at?: string;
 	has_monthly_window: boolean;
 	used_monthly_pct: number;
+	estimated_monthly_pct?: number;
 	reset_monthly_at?: string;
 	reset_credits_count?: number;
 	reset_credits_summary?: string;
@@ -58,7 +174,9 @@ export interface BucketView {
 	active_model?: string;
 	limit_hit?: boolean;
 	limit_hit_window?: string;
+	ratios?: BucketRatioProfile;
 	planner: WeeklyPlan;
+	monthly_planner?: MonthlyPlan;
 }
 
 export interface ProviderROISummary {
@@ -109,8 +227,32 @@ export interface ModelRow {
 	est_hours_left_weekly: number;
 }
 
+export interface UpgradeCommand {
+	label: string;
+	command: string;
+	note?: string;
+}
+
+export interface HostCLIVersionView {
+	host_id: string;
+	host_role: 'hub' | 'agent' | string;
+	cli_binary?: string;
+	binary_path?: string;
+	resolved_path?: string;
+	environment?: string;
+	install_source?: string;
+	raw_output?: string;
+	installed_version: string;
+	latest_version?: string;
+	update_available: boolean;
+	update_hint?: string;
+	upgrade_commands?: UpgradeCommand[];
+	reported_at: string;
+}
+
 export interface ProviderHealth {
 	provider: string;
+	display_name?: string;
 	auth_ok: boolean;
 	circuit_open: boolean;
 	last_poll_at?: string;
@@ -121,7 +263,161 @@ export interface ProviderHealth {
 	latest_cli_version?: string;
 	update_available: boolean;
 	last_version_check_at?: string;
+	checked_host_id?: string;
+	cli_binary?: string;
+	npm_package?: string;
+	releases_url?: string;
+	version_source_url?: string;
+	poll_interval_minutes?: number;
+	has_5h_limit_override?: string;
 	next_poll_at?: string;
+	host_versions?: HostCLIVersionView[];
+	outdated_hosts?: string[];
+}
+
+export interface SpecialResetEvent {
+	id: number;
+	ts: string;
+	provider: string;
+	bucket_group: string;
+	window_type: 'weekly' | 'monthly';
+	reset_kind: 'user_credit' | 'goodwill' | 'early_unscheduled';
+	confidence: 'confirmed' | 'inferred' | 'manual';
+	prev_used_pct: number;
+	new_used_pct: number;
+	freed_pct: number;
+	prev_reset_at?: string;
+	new_reset_at?: string;
+	early_by_hours: number;
+	prev_credits_count: number;
+	new_credits_count: number;
+	credit_summary?: string;
+	reason?: string;
+	note?: string;
+}
+
+export interface ProviderSpecialResetStats {
+	provider: string;
+	total_count: number;
+	goodwill_count: number;
+	user_credit_count: number;
+	early_unscheduled_count: number;
+	total_freed_pct: number;
+}
+
+export interface SpecialResetsSummary {
+	total_count: number;
+	goodwill_count: number;
+	user_credit_count: number;
+	early_unscheduled_count: number;
+	total_freed_pct: number;
+	recent_7d_count: number;
+	recent_7d_freed_pct: number;
+	by_provider?: ProviderSpecialResetStats[];
+}
+
+export interface QuotaPeriodEntry {
+	provider: string;
+	bucket_group: string;
+	period_type: 'weekly' | 'monthly';
+	period_key: string;
+	period_label: string;
+	start_at: string;
+	end_at: string;
+	is_current: boolean;
+	is_derived: boolean;
+	peak_used_pct: number;
+	effective_used_pct?: number;
+	bonus_freed_pct?: number;
+	unused_pct: number;
+	snapshot_count: number;
+	weekly_cycles_count?: number;
+	five_hour_cycles_active?: number;
+	monthly_maxed_out?: boolean;
+	special_resets_count?: number;
+	goodwill_resets_count?: number;
+	credit_resets_count?: number;
+	early_resets_count?: number;
+	interrupted_early?: boolean;
+	elapsed_before_reset_pct?: number;
+	pace_normalized_pct?: number;
+	special_resets?: SpecialResetEvent[];
+	tracked_tokens: number;
+	api_equiv_usd: number;
+	active_days: number;
+	active_hours: number;
+}
+
+export interface BucketPeriodHistory {
+	provider: string;
+	display_name: string;
+	bucket_group: string;
+	has_weekly_window: boolean;
+	has_monthly_window: boolean;
+	weekly_cycles: QuotaPeriodEntry[];
+	monthly_cycles: QuotaPeriodEntry[];
+}
+
+export interface BucketUtilization {
+	provider: string;
+	display_name: string;
+	bucket_group: string;
+	has_weekly_window: boolean;
+	has_monthly_window: boolean;
+	score_pct: number;
+	weekly_score_pct: number;
+	monthly_score_pct: number;
+	current_cycle_used_pct: number;
+	current_cycle_projected_pct: number;
+	current_cycle_elapsed_pct: number;
+	completed_weekly_count: number;
+	completed_monthly_count: number;
+	avg_unused_weekly_pct: number;
+	avg_unused_monthly_pct: number;
+	best_cycle_pct: number;
+	worst_cycle_pct: number;
+	bonus_freed_pct?: number;
+	special_resets_count?: number;
+	score_source: 'historical' | 'blended' | 'current_cycle' | 'idle';
+	grade: string;
+	label: string;
+}
+
+export interface ProviderUtilization {
+	provider: string;
+	display_name: string;
+	monthly_price_usd: number;
+	score_pct: number;
+	weekly_score_pct: number;
+	monthly_score_pct: number;
+	utilized_value_usd: number;
+	unused_cost_usd: number;
+	grade: string;
+	label: string;
+	buckets: BucketUtilization[];
+}
+
+export interface UtilizationReport {
+	overall_score_pct: number;
+	unweighted_score_pct: number;
+	total_monthly_cost_usd: number;
+	utilized_value_usd: number;
+	unused_cost_usd: number;
+	grade: string;
+	label: string;
+	scoring_summary: string;
+	special_resets?: SpecialResetsSummary;
+	by_provider: ProviderUtilization[];
+	by_bucket: BucketUtilization[];
+}
+
+export interface PeriodHistoryPayload {
+	generated_at: string;
+	timezone: string;
+	buckets: BucketPeriodHistory[];
+	utilization: UtilizationReport;
+	special_resets?: SpecialResetEvent[];
+	special_resets_summary?: SpecialResetsSummary;
 }
 
 export interface AlertRecord {
@@ -305,20 +601,150 @@ export interface InsightsSummary {
 	achievements: AchievementBadge[];
 }
 
+export interface ForecastPoint {
+	ts: string;
+	low: number;
+	mid: number;
+	high: number;
+	ideal?: number;
+}
+
+export interface BucketWindowForecast {
+	provider: string;
+	display_name: string;
+	bucket_group: string;
+	window: '5h' | 'weekly' | 'monthly';
+	current_pct: number;
+	official_pct: number;
+	target_pct: number;
+	reset_at?: string;
+	hours_until_reset: number;
+	active_now: boolean;
+	slope_low_per_hr: number;
+	slope_mid_per_hr: number;
+	slope_high_per_hr: number;
+	projected_at_reset_low: number;
+	projected_at_reset_mid: number;
+	projected_at_reset_high: number;
+	est_waste_at_reset_pct: number;
+	runway_hours_low?: number;
+	runway_hours_mid?: number;
+	will_cap_before_reset: boolean;
+	required_pct_per_day?: number;
+	required_pct_per_wake_hr?: number;
+	pace_status: 'ahead_cap_risk' | 'on_pace' | 'behind_underuse' | 'limit_hit' | 'idle';
+	points: ForecastPoint[];
+}
+
+export interface PreviousCyclePoint {
+	ts: string;
+	provider: string;
+	bucket_group: string;
+	pct: number;
+}
+
 export interface StaticChartsPayload {
 	generated_at: string;
 	timezone: string;
+	active_hours?: { start_hour: number; end_hour: number };
+	target_remaining_pct?: number;
 	quota_source: 'prometheus' | 'sqlite';
 	weekly_quota_series: QuotaSeriesPoint[];
+	previous_cycle_weekly?: PreviousCyclePoint[];
+	forecasts?: BucketWindowForecast[];
 	activity_heatmap: HeatmapDay[];
 	hourly_cadence: HourlyCadencePoint[];
 	weekday_cadence: WeekdayCadencePoint[];
 	insights: InsightsSummary;
 }
 
+export interface ProbabilisticPoint {
+	ts: string;
+	p10: number;
+	p25: number;
+	p50: number;
+	p75: number;
+	p90: number;
+}
+
+export interface ProbabilisticForecast {
+	provider: string;
+	display_name: string;
+	bucket_group: string;
+	window: '5h' | 'weekly' | 'monthly';
+	current_pct: number;
+	snapshot_at: string;
+	reset_at: string;
+	hours_remaining: number;
+	hit_100_probability: number;
+	p10_end_pct: number;
+	p25_end_pct: number;
+	p50_end_pct: number;
+	p75_end_pct: number;
+	p90_end_pct: number;
+	expected_unused_pct: number;
+	p90_hit_at?: string | null;
+	p90_hit_hours?: number | null;
+	p50_hit_at?: string | null;
+	p50_hit_hours?: number | null;
+	p10_hit_at?: string | null;
+	p10_hit_hours?: number | null;
+	risk_level: 'limit_hit' | 'high_risk' | 'moderate_risk' | 'on_track' | 'underuse_likely' | 'idle';
+	five_h_blocks_to_deplete?: { low: number; mid: number; high: number } | null;
+	points: ProbabilisticPoint[];
+	diagnostics?: {
+		simulations: number;
+		calibrated_rate_per_intensity_hr: number;
+		regime_sigma: number;
+		snapshot_deltas_used: number;
+		event_days_used: number;
+		remaining_intensity_hours: number;
+	};
+}
+
+export interface BurnProfile7x24 {
+	provider: string;
+	timezone: string;
+	sample_days: number;
+	total_events: number;
+	active_hours_observed: number;
+	weekdays: string[];
+	intensity_matrix: number[][];
+	active_prob_matrix: number[][];
+	hourly_share_matrix: number[][];
+	weekday_shares_pct: number[];
+	peak_hours: number[];
+	quiet_hours: number[];
+}
+
+export interface ProbabilisticAnalyticsData {
+	schema_version: number;
+	engine: string;
+	computed_at: string;
+	compute_ms: number;
+	timezone: string;
+	lookback_days: number;
+	simulations: number;
+	events_analyzed: number;
+	snapshots_analyzed: number;
+	burn_profiles: Record<string, BurnProfile7x24>;
+	forecasts: ProbabilisticForecast[];
+}
+
+export interface ProbabilisticAnalyticsResponse {
+	available: boolean;
+	stale: boolean;
+	sidecar_configured: boolean;
+	engine?: string;
+	computed_at?: string;
+	data?: ProbabilisticAnalyticsData;
+	error?: string;
+}
+
 export interface DashboardPayload {
 	generated_at: string;
 	timezone: string;
+	hub_host_id?: string;
 	range_days: number;
 	range_label?: string;
 	active_hours: { start_hour: number; end_hour: number };
@@ -334,6 +760,9 @@ export interface DashboardPayload {
 	account_history?: AccountHistoryView[];
 	billing_plans?: SubscriptionPlan[];
 	billing_summary?: BillingSummary;
+	utilization?: UtilizationReport;
+	special_resets?: SpecialResetEvent[];
+	special_resets_summary?: SpecialResetsSummary;
 }
 
 export interface ProviderConf {
@@ -388,6 +817,7 @@ export interface RuntimeSettings {
 		weekly_underuse_min_remaining_pct: number;
 		weekly_target_remaining_pct: number;
 		enable_weekly_monthly_reset_alerts: boolean;
+		enable_special_reset_alerts: boolean;
 		enable_5h_reset_alerts: boolean;
 		enable_start_clock_nudge: boolean;
 		enable_cli_update_alerts: boolean;

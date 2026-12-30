@@ -146,3 +146,82 @@ export function stepDecimalValue(
 	}
 	return next;
 }
+
+export function formatRange(low: number, high: number, decimals = 1, suffix = ''): string {
+	if (!Number.isFinite(low) || !Number.isFinite(high)) return '—';
+	const lo = Math.min(low, high);
+	const hi = Math.max(low, high);
+	const loStr = lo.toFixed(decimals);
+	const hiStr = hi.toFixed(decimals);
+	if (loStr === hiStr) return `${loStr}${suffix}`;
+	return `${loStr}–${hiStr}${suffix}`;
+}
+
+export function formatIntRange(low: number, high: number): string {
+	if (!Number.isFinite(low) || !Number.isFinite(high)) return '0';
+	const lo = Math.round(Math.min(low, high));
+	const hi = Math.round(Math.max(low, high));
+	return lo === hi ? String(lo) : `${lo}–${hi}`;
+}
+
+export function formatDateKeyInTZ(date: Date, timeZone = 'UTC'): string {
+	try {
+		const parts = new Intl.DateTimeFormat('en-CA', {
+			timeZone,
+			year: 'numeric',
+			month: '2-digit',
+			day: '2-digit'
+		}).formatToParts(date);
+		const y = parts.find((p) => p.type === 'year')?.value;
+		const m = parts.find((p) => p.type === 'month')?.value;
+		const d = parts.find((p) => p.type === 'day')?.value;
+		if (y && m && d) return `${y}-${m}-${d}`;
+	} catch {
+		// Fall back to UTC if invalid timezone name.
+	}
+	return date.toISOString().slice(0, 10);
+}
+
+export function hoursElapsedInTZ(date: Date, timeZone = 'UTC'): number {
+	try {
+		const parts = new Intl.DateTimeFormat('en-GB', {
+			timeZone,
+			hour: '2-digit',
+			minute: '2-digit',
+			hour12: false
+		}).formatToParts(date);
+		const h = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+		const m = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+		if (Number.isFinite(h) && Number.isFinite(m)) {
+			return Math.max(0.5, (h % 24) + m / 60);
+		}
+	} catch {
+		// Fall back to UTC.
+	}
+	return Math.max(0.5, date.getUTCHours() + date.getUTCMinutes() / 60);
+}
+
+export function formatTimeTickInTZ(date: Date, shortSpan: boolean, timeZone = 'UTC'): string {
+	try {
+		if (shortSpan) {
+			return new Intl.DateTimeFormat('en-GB', {
+				timeZone,
+				hour: '2-digit',
+				minute: '2-digit',
+				hour12: false
+			}).format(date);
+		}
+		return new Intl.DateTimeFormat('en-US', {
+			timeZone,
+			month: '2-digit',
+			day: '2-digit'
+		})
+			.format(date)
+			.replace('/', '-');
+	} catch {
+		if (shortSpan) {
+			return `${String(date.getUTCHours()).padStart(2, '0')}:${String(date.getUTCMinutes()).padStart(2, '0')}`;
+		}
+		return date.toISOString().slice(5, 10);
+	}
+}

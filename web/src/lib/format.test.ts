@@ -4,10 +4,15 @@ import {
 	formatCompact,
 	formatCompactUSD,
 	formatCountdown,
+	formatDateKeyInTZ,
 	formatHours,
+	formatIntRange,
 	formatPct,
+	formatRange,
+	formatTimeTickInTZ,
 	formatTokens,
 	formatUSD,
+	hoursElapsedInTZ,
 	simulateHoursLeft,
 	stepDecimalValue
 } from './format';
@@ -63,5 +68,19 @@ describe('format utilities', () => {
 		expect(stepDecimalValue(0, -1, 0.01, 0)).toBe(0);
 		expect(stepDecimalValue(100, 1, 1, 0, 100)).toBe(100);
 		expect(stepDecimalValue('', 1, '0.01', '0')).toBe(0.01);
+	});
+
+	it('formats ranges and timezone-aware dates and ticks', () => {
+		expect(formatRange(16.5, 24.0, 1, '%')).toBe('16.5–24.0%');
+		expect(formatRange(20, 20, 1, '%')).toBe('20.0%');
+		expect(formatIntRange(2, 4)).toBe('2–4');
+		expect(formatIntRange(3, 3)).toBe('3');
+
+		const d = new Date('2026-12-28T23:30:00Z');
+		expect(formatDateKeyInTZ(d, 'UTC')).toBe('2026-12-28');
+		expect(formatDateKeyInTZ(d, 'Europe/Helsinki')).toBe('2026-12-29');
+		expect(hoursElapsedInTZ(d, 'Europe/Helsinki')).toBeCloseTo(1.5, 1);
+		expect(formatTimeTickInTZ(d, true, 'UTC')).toBe('23:30');
+		expect(formatTimeTickInTZ(d, false, 'UTC')).toBe('12-28');
 	});
 });

@@ -10,6 +10,8 @@
 	--color-muted: var(--muted);
 	--color-muted-foreground: var(--muted-foreground);
 	--color-border: var(--border);
+	--color-border-strong: var(--border-strong);
+	--color-info-bg: var(--info-bg);
 	--color-primary: var(--primary);
 	--color-primary-foreground: var(--primary-foreground);
 	--color-secondary: var(--secondary);
@@ -87,6 +89,7 @@
 	--chart-codex: light-dark(#0284c7, #38bdf8);
 	--chart-antigravity: light-dark(#16a34a, #4ade80);
 	--chart-opencode: light-dark(#9333ea, #c084fc);
+	--chart-claude: light-dark(#ea580c, #fb923c);
 	--chart-grid: light-dark(rgba(148, 163, 184, 0.35), rgba(148, 163, 184, 0.16));
 
 	/* Heatmap ramp */
@@ -161,16 +164,40 @@ h4 {
 		var(--card-shadow-hover);
 }
 
+/* Prevent background page scrolling (both html & body) while a native modal <dialog> is open */
+html:has(dialog[open]),
+body:has(dialog[open]) {
+	overflow: hidden;
+}
+
 /* Modern dialog entry animation */
 dialog {
 	opacity: 1;
 	transform: translateY(0) scale(1);
+	max-width: calc(100vw - 1.5rem);
+	max-height: calc(100dvh - 1.5rem);
+	overflow: hidden;
 	transition:
 		display 200ms,
 		overlay 200ms,
 		opacity 180ms ease-out,
 		transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
 	transition-behavior: allow-discrete;
+}
+
+dialog.app-dialog {
+	padding: 0;
+	overflow: hidden;
+}
+
+dialog.app-dialog[open] {
+	display: flex;
+	flex-direction: column;
+}
+
+.thin-scroll {
+	scrollbar-width: thin;
+	scrollbar-color: var(--border-strong) transparent;
 }
 
 dialog:not([open]) {
