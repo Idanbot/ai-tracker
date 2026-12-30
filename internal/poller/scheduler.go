@@ -219,6 +219,7 @@ func (sc *Scheduler) PollOnce(ctx context.Context, provider string, manual bool)
 			combined.UpdatedWindowRatio = combined.UpdatedWindowRatio || rec.UpdatedWindowRatio
 			combined.FiveHourResetDetected = combined.FiveHourResetDetected || rec.FiveHourResetDetected
 			combined.WeeklyResetDetected = combined.WeeklyResetDetected || rec.WeeklyResetDetected
+			combined.MonthlyResetDetected = combined.MonthlyResetDetected || rec.MonthlyResetDetected
 			if rec.Prev5hUsedPct > combined.Prev5hUsedPct {
 				combined.Prev5hUsedPct = rec.Prev5hUsedPct
 			}
@@ -226,6 +227,7 @@ func (sc *Scheduler) PollOnce(ctx context.Context, provider string, manual bool)
 				combined.PrevWeeklyUsedPct = rec.PrevWeeklyUsedPct
 			}
 			combined.BucketEvents = append(combined.BucketEvents, rec.BucketEvents...)
+			combined.SpecialResets = append(combined.SpecialResets, rec.SpecialResets...)
 		}
 		// Schedule a verification poll shortly after the earliest upcoming reset.
 		sc.maybeSchedulePostReset(provider, snap, now, EffectivePollingConfig(cfg, provider))

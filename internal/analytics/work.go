@@ -44,6 +44,12 @@ type ProviderCodingBurnRate struct {
 // as ComputeWorkEstimates and returns per-provider active-coding quota burn rates.
 // Burn rates are left at 0 when a provider has less than 0.25h (15m) of observed coding time.
 func ComputeProviderCodingBurnRates(events []store.UsageEvent) map[string]ProviderCodingBurnRate {
+	return ComputeProviderCodingBurnRatesWithWeights(events, nil)
+}
+
+// ComputeProviderCodingBurnRatesWithWeights is like ComputeProviderCodingBurnRates but re-scores
+// events using the latest learned model weights when available.
+func ComputeProviderCodingBurnRatesWithWeights(events []store.UsageEvent, weights map[ModelWeightKey]store.ModelWeight) map[string]ProviderCodingBurnRate {
 	type streamKey struct{ provider, clientApp, hostID string }
 	streams := map[streamKey][]store.UsageEvent{}
 	for _, e := range events {
@@ -81,9 +87,10 @@ func ComputeProviderCodingBurnRates(events []store.UsageEvent) map[string]Provid
 				a = &accum{}
 				aggs[e.Provider] = a
 			}
+			p5, pw := EffectiveEventPct(e, weights)
 			a.activeSec += activeSec
-			a.pct5h += e.Estimated5hPct
-			a.pctWeekly += e.EstimatedWeeklyPct
+			a.pct5h += p5
+			a.pctWeekly += pw
 		}
 	}
 
@@ -100,6 +107,26 @@ func ComputeProviderCodingBurnRates(events []store.UsageEvent) map[string]Provid
 	return out
 }
 
+// ComputeBucketCodingBurnRate filters events matching (provider, bucketGroup) via EventMatchesBucket
+// and returns the bucket-isolated active-coding burn rate.
+func ComputeBucketCodingBurnRate(events []store.UsageEvent, provider, bucketGroup string, weights map[ModelWeightKey]store.ModelWeight) ProviderCodingBurnRate {
+	matched := make([]store.UsageEvent, 0, len(events)/2+1)
+	for _, e := range events {
+		if e.Provider == provider && EventMatchesBucket(provider, bucketGroup, e.Model) {
+			matched = append(matched, e)
+		}
+	}
+	return ComputeProviderCodingBurnRatesWithWeights(matched, weights)[provider]
+}
+
+// BucketRemaining holds remaining quota percentages for a single (provider, bucket_group).
+type BucketRemaining struct {
+	Provider    string
+	BucketGroup string
+	Rem5hPct    float64
+	RemWeekly   float64
+}
+
 // ComputeWorkEstimates clusters turns separated by <= MaxActiveGap per (provider, client_app, host_id)
 // into active coding hours and derives per-hour burn rates and remaining-hour estimates.
 func ComputeWorkEstimates(
@@ -107,6 +134,19 @@ func ComputeWorkEstimates(
 	remaining5hByProvider map[string]float64,
 	remainingWeeklyByProvider map[string]float64,
 	adjRatioByProvider map[string]float64,
+) []WorkEstimate {
+	return ComputeWorkEstimatesDetailed(events, nil, remaining5hByProvider, remainingWeeklyByProvider, adjRatioByProvider, nil)
+}
+
+// ComputeWorkEstimatesDetailed matches each (provider, model) to its exact bucket via EventMatchesBucket
+// and applies latest learned model weights when available.
+func ComputeWorkEstimatesDetailed(
+	events []store.UsageEvent,
+	bucketRem []BucketRemaining,
+	fallbackRem5h map[string]float64,
+	fallbackRemWeekly map[string]float64,
+	adjRatioByProvider map[string]float64,
+	weights map[ModelWeightKey]store.ModelWeight,
 ) []WorkEstimate {
 	type streamKey struct{ provider, clientApp, hostID string }
 	streams := map[streamKey][]store.UsageEvent{}
@@ -153,15 +193,25 @@ func ComputeWorkEstimates(
 				a = &accum{}
 				aggs[k] = a
 			}
+			p5, pw := EffectiveEventPct(e, weights)
 			a.activeSec += activeSec
 			a.count++
 			a.inTok += e.InputTokens + e.CachedInputTokens
 			a.outTok += e.OutputTokens + e.ReasoningTokens
 			a.totalTok += e.InputTokens + e.CachedInputTokens + e.OutputTokens + e.ReasoningTokens
-			a.pct5h += e.Estimated5hPct
-			a.pctWeekly += e.EstimatedWeeklyPct
+			a.pct5h += p5
+			a.pctWeekly += pw
 			a.apiUSD += e.APIEquivUSD
 		}
+	}
+
+	resolveRem := func(provider, model string) (rem5, remW float64) {
+		for _, br := range bucketRem {
+			if br.Provider == provider && EventMatchesBucket(provider, br.BucketGroup, model) {
+				return br.Rem5hPct, br.RemWeekly
+			}
+		}
+		return fallbackRem5h[provider], fallbackRemWeekly[provider]
 	}
 
 	out := make([]WorkEstimate, 0, len(aggs))
@@ -179,12 +229,13 @@ func ComputeWorkEstimates(
 		ratio := adjRatioByProvider[k.provider]
 		realPerHr := apiPerHr * ratio
 
+		rem5, remW := resolveRem(k.provider, k.model)
 		var left5, leftW float64
 		if pct5PerHr > 0 {
-			left5 = remaining5hByProvider[k.provider] / pct5PerHr
+			left5 = rem5 / pct5PerHr
 		}
 		if pctWPerHr > 0 {
-			leftW = remainingWeeklyByProvider[k.provider] / pctWPerHr
+			leftW = remW / pctWPerHr
 		}
 
 		out = append(out, WorkEstimate{
