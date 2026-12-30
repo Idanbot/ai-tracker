@@ -90,6 +90,12 @@ func alertEmoji(severity, rule string) string {
 		return "📉"
 	case "reset_weekly", "reset_monthly", "reset_5h", "reset_group":
 		return "🔄"
+	case "reset_goodwill":
+		return "🎁"
+	case "reset_consumed_credit":
+		return "🎟️"
+	case "reset_early_unscheduled":
+		return "✨"
 	case "reset_5h_fast":
 		return "⚡"
 	case "alert_group":

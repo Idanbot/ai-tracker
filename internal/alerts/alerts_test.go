@@ -544,3 +544,92 @@ func TestTelegramCancelDuringBackoff(t *testing.T) {
 		t.Fatalf("expected prompt cancellation during backoff, took %v", elapsed)
 	}
 }
+
+func TestSpecialResetAlertsAndSuppressDuplicate(t *testing.T) {
+	_, cfg, spy, eng := newTestEngine(t)
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	currReset := now.Add(6 * 24 * time.Hour)
+
+	// 1. User-consumed reset credit fires reset_consumed_credit (audible) and suppresses generic reset_weekly.
+	srCred := &store.SpecialResetEvent{
+		TS: now, Provider: "codex", BucketGroup: "codex", WindowType: "weekly",
+		ResetKind: analytics.SpecialResetUserCredit, Confidence: "confirmed",
+		PrevUsedPct: 90, NewUsedPct: 3, FreedPct: 87, EarlyByHours: 124,
+		PrevCreditsCount: 1, NewCreditsCount: 0, CreditSummary: "Full reset (Weekly + 5 hr)",
+		Reason: "credit consumed",
+	}
+	eng.HandlePollEvent(context.Background(), now, "codex", analytics.ReconciliationResult{
+		WeeklyResetDetected: true,
+		BucketEvents: []analytics.BucketResetEvent{{
+			Provider: "codex", BucketGroup: "codex", WeeklyReset: true,
+			PrevWeeklyUsedPct: 90, NewWeeklyUsedPct: 3, CurrResetWeeklyAt: &currReset,
+			SpecialReset: srCred,
+		}},
+		SpecialResets: []store.SpecialResetEvent{*srCred},
+	}, store.ProviderHealth{Provider: "codex", AuthOK: true})
+
+	// 2. Sudden goodwill reset fires reset_goodwill (audible) and suppresses generic reset_weekly.
+	srGW := &store.SpecialResetEvent{
+		TS: now.Add(time.Minute), Provider: "codex", BucketGroup: "codex", WindowType: "weekly",
+		ResetKind: analytics.SpecialResetGoodwill, Confidence: "confirmed",
+		PrevUsedPct: 80, NewUsedPct: 1, FreedPct: 79, EarlyByHours: 58.5,
+		Reason: "goodwill",
+	}
+	eng.HandlePollEvent(context.Background(), now.Add(time.Minute), "codex", analytics.ReconciliationResult{
+		WeeklyResetDetected: true,
+		BucketEvents: []analytics.BucketResetEvent{{
+			Provider: "codex", BucketGroup: "codex", WeeklyReset: true,
+			PrevWeeklyUsedPct: 80, NewWeeklyUsedPct: 1, CurrResetWeeklyAt: &currReset,
+			SpecialReset: srGW,
+		}},
+		SpecialResets: []store.SpecialResetEvent{*srGW},
+	}, store.ProviderHealth{Provider: "codex", AuthOK: true})
+
+	// 3. Fallback early_unscheduled reset fires reset_early_unscheduled with ">=1h early".
+	srEarly := &store.SpecialResetEvent{
+		TS: now.Add(2 * time.Minute), Provider: "antigravity", BucketGroup: "gemini-models", WindowType: "weekly",
+		ResetKind: analytics.SpecialResetEarlyUnscheduled, Confidence: "inferred",
+		PrevUsedPct: 34, NewUsedPct: 12, FreedPct: 22, EarlyByHours: 42,
+		Reason: "fallback >=1h early",
+	}
+	eng.HandlePollEvent(context.Background(), now.Add(2*time.Minute), "antigravity", analytics.ReconciliationResult{
+		WeeklyResetDetected: true,
+		BucketEvents: []analytics.BucketResetEvent{{
+			Provider: "antigravity", BucketGroup: "gemini-models", WeeklyReset: true,
+			PrevWeeklyUsedPct: 34, NewWeeklyUsedPct: 12, CurrResetWeeklyAt: &currReset,
+			SpecialReset: srEarly,
+		}},
+		SpecialResets: []store.SpecialResetEvent{*srEarly},
+	}, store.ProviderHealth{Provider: "antigravity", AuthOK: true})
+
+	_, _ = eng.FlushPending(context.Background(), now.Add(10*time.Minute))
+
+	if len(spy.calls) != 3 {
+		t.Fatalf("expected exactly 3 special alerts (zero duplicate scheduled reset_weekly), got %d: %+v", len(spy.calls), spy.calls)
+	}
+	if spy.calls[0].rule != "reset_consumed_credit" || spy.calls[0].silent {
+		t.Fatalf("unexpected call[0]: %+v", spy.calls[0])
+	}
+	if spy.calls[1].rule != "reset_goodwill" || spy.calls[1].silent {
+		t.Fatalf("unexpected call[1]: %+v", spy.calls[1])
+	}
+	if spy.calls[2].rule != "reset_early_unscheduled" || !strings.Contains(spy.calls[2].body, "≥1h early") {
+		t.Fatalf("unexpected call[2]: %+v", spy.calls[2])
+	}
+	if alertEmoji("warning", "reset_goodwill") != "🎁" || alertEmoji("info", "reset_consumed_credit") != "🎟️" || alertEmoji("warning", "reset_early_unscheduled") != "✨" {
+		t.Fatal("unexpected emojis for special reset rules")
+	}
+
+	// 4. Respects EnableSpecialResetAlerts=false toggle.
+	cfg.Alerts.EnableSpecialResetAlerts = false
+	cfg.Alerts.EnableWeeklyMonthlyReset = false
+	before := len(spy.calls)
+	srOff := *srGW
+	srOff.TS = now.Add(5 * time.Minute)
+	eng.HandlePollEvent(context.Background(), now.Add(5*time.Minute), "codex", analytics.ReconciliationResult{
+		BucketEvents: []analytics.BucketResetEvent{{Provider: "codex", BucketGroup: "codex", SpecialReset: &srOff}},
+	}, store.ProviderHealth{Provider: "codex", AuthOK: true})
+	if len(spy.calls) != before {
+		t.Fatalf("expected no special alert when EnableSpecialResetAlerts=false, got %+v", spy.calls[before:])
+	}
+}

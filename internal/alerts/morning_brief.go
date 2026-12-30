@@ -101,13 +101,14 @@ func (e *Engine) BuildMorningBrief(now time.Time, override *config.MorningBriefC
 			allEvents = append(allEvents, evs...)
 		}
 	}
-	burnRates := analytics.ComputeProviderCodingBurnRates(allEvents)
+	weights := analytics.LoadModelWeightMap(e.store)
 
 	type renderedItem struct {
 		display string
 		snap    store.QuotaSnapshot
 		est5    float64
 		estW    float64
+		estM    float64
 		plan    analytics.WeeklyPlan
 		monthly *analytics.MonthlyPlan
 	}
@@ -122,75 +123,21 @@ func (e *Engine) BuildMorningBrief(now time.Time, override *config.MorningBriefC
 		if len(allow) > 0 && !allow[strings.ToLower(snap.Provider)] {
 			continue
 		}
-		est5, estW, _ := analytics.ForwardEstimate(e.store, snap, now)
-		if mb.HideInactiveBuckets && isInactiveBucket(snap, est5, estW) {
+		eval := analytics.EvaluateBucket(e.store, cfg, snap, allEvents, weights, now)
+		if mb.HideInactiveBuckets && isInactiveBucket(snap, eval.Estimated5hPct, eval.EstimatedWeeklyPct) {
 			continue
 		}
-
-		has5h := snap.Has5hWindow
-		switch pc.Has5hLimitOverride {
-		case "true":
-			has5h = true
-		case "false":
-			has5h = false
-		}
-		ratio, _ := e.store.GetProviderWindowRatio(snap.Provider, snap.BucketGroup)
-		_, _, defRatio := analytics.DefaultPriors(snap.Provider)
-		rVal, rConf, rSamples := defRatio, 0.0, 0
-		if ratio != nil {
-			rVal, rConf, rSamples = ratio.WeeklyPctPer5h, ratio.Confidence, ratio.SamplesSeen
-		}
-		burn := burnRates[snap.Provider]
-		idle5 := has5h && (snap.Reset5hAt == nil || snap.Reset5hAt.Year() <= 1971)
-		wp := analytics.EstimateWeeklyPlan(analytics.PlanInput{
-			Now:                     now,
-			Has5hWindow:             has5h,
-			Current5hUsedPct:        est5,
-			Current5hResetAt:        snap.Reset5hAt,
-			Current5hIdle:           idle5,
-			HasWeeklyWindow:         snap.HasWeeklyWindow,
-			CurrentWeeklyUsedPct:    estW,
-			WeeklyResetAt:           snap.ResetWeeklyAt,
-			LearnedWeeklyPctPer5h:   rVal,
-			LearnedConfidence:       rConf,
-			LearnedSamples:          rSamples,
-			TargetRemainingPct:      cfg.Alerts.WeeklyTargetRemainingPct,
-			UnderuseLeadHours:       cfg.Alerts.WeeklyUnderuseLeadHours,
-			UnderuseMinRemainingPct: cfg.Alerts.WeeklyUnderuseMinRemainingPct,
-			PctWeeklyPerCodingHour:  burn.PctWeeklyPerHour,
-			ActiveHours:             cfg.ActiveHours,
-			Location:                cfg.Location(),
-		})
-
-		var mp *analytics.MonthlyPlan
-		if snap.HasMonthlyWindow {
-			wShare := pc.WeeklySharePct
-			if wShare <= 0 {
-				wShare = 25.0
-			}
-			pctMonthPerHr := 0.0
-			if burn.PctWeeklyPerHour > 0 {
-				pctMonthPerHr = burn.PctWeeklyPerHour * (wShare / 100.0)
-			}
-			mPlan := analytics.EstimateMonthlyPlan(analytics.MonthlyPlanInput{
-				Now:                     now,
-				CurrentMonthlyUsedPct:   snap.UsedMonthlyPct,
-				MonthlyResetAt:          snap.ResetMonthlyAt,
-				WeeklyResetAt:           snap.ResetWeeklyAt,
-				WeeklyShareOfMonthlyPct: wShare,
-				TargetRemainingPct:      cfg.Alerts.WeeklyTargetRemainingPct,
-				PctMonthlyPerCodingHour: pctMonthPerHr,
-			})
-			mp = &mPlan
-		}
+		snapEff := snap
+		snapEff.Has5hWindow = eval.Has5hWindow
 
 		items = append(items, renderedItem{
 			display: e.displayName(cfg, snap.Provider),
-			snap:    snap,
-			est5:    est5,
-			estW:    estW,
-			plan:    wp,
-			monthly: mp,
+			snap:    snapEff,
+			est5:    eval.Estimated5hPct,
+			estW:    eval.EstimatedWeeklyPct,
+			estM:    eval.EstimatedMonthly,
+			plan:    eval.WeeklyPlan,
+			monthly: eval.MonthlyPlan,
 		})
 		provCount[snap.Provider]++
 	}
@@ -228,7 +175,7 @@ func (e *Engine) BuildMorningBrief(now time.Time, override *config.MorningBriefC
 				}
 			}
 			if it.monthly != nil && it.snap.HasMonthlyWindow {
-				line := fmt.Sprintf("  Mo  %s %.0f%% (%.0f%% left)", progressBar(it.snap.UsedMonthlyPct), it.snap.UsedMonthlyPct, it.monthly.RemainingMonthlyPct)
+				line := fmt.Sprintf("  Mo  %s %.0f%% (%.0f%% left)", progressBar(it.estM), it.estM, it.monthly.RemainingMonthlyPct)
 				if it.snap.ResetMonthlyAt != nil && it.snap.ResetMonthlyAt.After(now) {
 					line += " · " + formatCountdown(it.snap.ResetMonthlyAt.Sub(now))
 				}
@@ -262,7 +209,7 @@ func (e *Engine) BuildMorningBrief(now time.Time, override *config.MorningBriefC
 				parts = append(parts, p)
 			}
 			if it.monthly != nil && it.snap.HasMonthlyWindow {
-				p := fmt.Sprintf("Mo %.0f%% (%.0f%% left", it.snap.UsedMonthlyPct, it.monthly.RemainingMonthlyPct)
+				p := fmt.Sprintf("Mo %.0f%% (%.0f%% left", it.estM, it.monthly.RemainingMonthlyPct)
 				if it.snap.ResetMonthlyAt != nil && it.snap.ResetMonthlyAt.After(now) {
 					p += ", " + formatCountdown(it.snap.ResetMonthlyAt.Sub(now))
 				}
@@ -470,7 +417,15 @@ func formatWeeklyPlanLine(wp analytics.WeeklyPlan, includeWorkHours, detailed bo
 			fitText = fmt.Sprintf(" · %d waking fit", wp.Realistic5hBlocksFit)
 		}
 	}
-	return fmt.Sprintf("%s ~%d×5h %s · %s%s%s", prefix, wp.Full5hResetsNeeded, blockWord, spanText, workText, fitText)
+	rangeText := ""
+	if wp.Full5hResetsLow > 0 && wp.Full5hResetsHigh > wp.Full5hResetsLow {
+		rangeText = fmt.Sprintf(" (%d–%d)", wp.Full5hResetsLow, wp.Full5hResetsHigh)
+	}
+	ratioText := ""
+	if detailed && wp.Ratio5hToWeekly != nil {
+		ratioText = fmt.Sprintf(" · 1:5h=%.0f%% wk (%.0f–%.0f%%)", wp.Ratio5hToWeekly.MidPct, wp.Ratio5hToWeekly.LowPct, wp.Ratio5hToWeekly.HighPct)
+	}
+	return fmt.Sprintf("%s ~%d×5h %s%s · %s%s%s%s", prefix, wp.Full5hResetsNeeded, blockWord, rangeText, spanText, workText, fitText, ratioText)
 }
 
 func formatMonthlyPlanLine(mp analytics.MonthlyPlan, includeWorkHours, detailed bool) string {
@@ -479,6 +434,13 @@ func formatMonthlyPlanLine(mp analytics.MonthlyPlan, includeWorkHours, detailed 
 	}
 	span := formatWeekDaySpan(mp.SpanFullWeeks, mp.SpanRemainderDays, mp.SpanDaysNeeded)
 	extra := ""
+	if mp.Full5hBlocksMid > 0 {
+		if mp.Full5hBlocksHigh > mp.Full5hBlocksLow && mp.Full5hBlocksLow > 0 {
+			extra += fmt.Sprintf(" · ~%d×5h (%d–%d)", mp.Full5hBlocksMid, mp.Full5hBlocksLow, mp.Full5hBlocksHigh)
+		} else {
+			extra += fmt.Sprintf(" · ~%d×5h", mp.Full5hBlocksMid)
+		}
+	}
 	if includeWorkHours && mp.EstCodingHoursNeeded > 0 {
 		extra += fmt.Sprintf(" · ~%s coding", formatHours(mp.EstCodingHoursNeeded))
 	}
@@ -488,6 +450,9 @@ func formatMonthlyPlanLine(mp analytics.MonthlyPlan, includeWorkHours, detailed 
 		} else {
 			extra += fmt.Sprintf(" · %d fit", mp.WeeklyCyclesFit)
 		}
+	}
+	if mp.WeeklyCapConstrains {
+		extra += " · wk-capped"
 	}
 	prefix := "Mo:"
 	if detailed {

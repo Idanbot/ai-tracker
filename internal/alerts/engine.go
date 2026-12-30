@@ -100,7 +100,7 @@ func isProviderMuted(cfg *config.Config, provider, rule string) bool {
 
 func isRuleCooldownEligible(rule string) bool {
 	switch rule {
-	case "threshold_5h_warn", "threshold_5h_crit", "threshold_weekly_warn",
+	case "threshold_5h_warn", "threshold_5h_crit", "threshold_weekly_warn", "threshold_monthly_warn",
 		"weekly_48h_underuse", "reset_5h", "start_clock_nudge", "idle_unused", "schema_drift":
 		return true
 	default:
@@ -110,7 +110,7 @@ func isRuleCooldownEligible(rule string) bool {
 
 func isRuleSilentEligible(severity, rule string) bool {
 	switch rule {
-	case "auth_expired", "test_alert", "reset_5h_fast":
+	case "auth_expired", "test_alert", "reset_5h_fast", "reset_goodwill", "reset_consumed_credit", "reset_early_unscheduled":
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(severity)) {
@@ -123,7 +123,8 @@ func isRuleSilentEligible(severity, rule string) bool {
 
 func isResetRule(rule string) bool {
 	switch rule {
-	case "reset_5h", "reset_5h_fast", "reset_weekly", "reset_monthly":
+	case "reset_5h", "reset_5h_fast", "reset_weekly", "reset_monthly",
+		"reset_goodwill", "reset_consumed_credit", "reset_early_unscheduled":
 		return true
 	default:
 		return false
@@ -602,16 +603,38 @@ func (e *Engine) EvaluateSnapshot(ctx context.Context, now time.Time, snap store
 			DispatchOptions{BucketGroup: snap.BucketGroup})
 	}
 
+	// Monthly warn
+	if snap.HasMonthlyWindow && snap.UsedMonthlyPct >= ac.WarnWeeklyPct {
+		windowMKey := quantizeTimeKey(snap.ResetMonthlyAt, 24*time.Hour)
+		_, _ = e.dispatchWithOptions(ctx, now,
+			fmt.Sprintf("%s:%s:warn_m:%s", snap.Provider, snap.BucketGroup, windowMKey),
+			snap.Provider, "threshold_monthly_warn", "warning",
+			fmt.Sprintf("[%s] Monthly quota at %.0f%%", display, snap.UsedMonthlyPct),
+			fmt.Sprintf("Bucket %s has %.1f%% monthly allowance remaining.", snap.BucketGroup, 100-snap.UsedMonthlyPct),
+			DispatchOptions{BucketGroup: snap.BucketGroup})
+	}
+
 	// 48h underutilization planner alert
 	if plan.UnderutilizationRisk && snap.HasWeeklyWindow {
 		var body string
 		if plan.Has5hPlanner {
+			bandStr := fmt.Sprintf("%.1f%%/5h", plan.LearnedWeeklyPctPer5h)
+			if plan.Ratio5hToWeekly != nil && plan.Ratio5hToWeekly.HighPct > plan.Ratio5hToWeekly.LowPct {
+				bandStr = fmt.Sprintf("%.1f%%/5h (%.1f–%.1f%%)", plan.Ratio5hToWeekly.MidPct, plan.Ratio5hToWeekly.LowPct, plan.Ratio5hToWeekly.HighPct)
+			}
+			blocksStr := fmt.Sprintf("~%d full 5h reset(s) (%.1f blocks", plan.Full5hResetsNeeded, plan.Exact5hBlocksNeeded)
+			if plan.Full5hResetsLow > 0 && plan.Full5hResetsHigh > plan.Full5hResetsLow {
+				blocksStr = fmt.Sprintf("~%d full 5h reset(s) (%d–%d range, %.1f–%.1f exact", plan.Full5hResetsNeeded, plan.Full5hResetsLow, plan.Full5hResetsHigh, plan.Exact5hBlocksLow, plan.Exact5hBlocksHigh)
+			}
+			wasteNote := ""
+			if plan.Feasibility == "impossible" && plan.MinWasteAtResetPct > 0 {
+				wasteNote = fmt.Sprintf(" At least ~%.0f%% will go unused.", plan.MinWasteAtResetPct)
+			}
 			body = fmt.Sprintf(
-				"%.1f%% weekly left (resets in %.0fh). Need ~%d full 5h reset(s) (%.1f blocks at %.1f%%/5h, %s) to reach <%.0f%%. %d waking 5h blocks fit before reset.",
+				"%.1f%% weekly left (resets in %.0fh). Need %s at %s, %s) to reach <%.0f%%. %d waking 5h blocks fit before reset.%s",
 				plan.RemainingWeeklyPct, plan.HoursUntilWeeklyReset,
-				plan.Full5hResetsNeeded, plan.Exact5hBlocksNeeded,
-				plan.LearnedWeeklyPctPer5h, plan.ConfidenceLabel,
-				plan.TargetRemainingPct, plan.Realistic5hBlocksFit,
+				blocksStr, bandStr, plan.ConfidenceLabel,
+				plan.TargetRemainingPct, plan.Realistic5hBlocksFit, wasteNote,
 			)
 		} else {
 			body = fmt.Sprintf("%.1f%% weekly left with %.0fh until reset (no 5h cap on this plan).", plan.RemainingWeeklyPct, plan.HoursUntilWeeklyReset)
@@ -683,7 +706,16 @@ func (e *Engine) HandlePollEvent(ctx context.Context, now time.Time, provider st
 	}
 
 	for _, ev := range events {
-		if ev.WeeklyReset && ac.EnableWeeklyMonthlyReset {
+		// Special largest-window resets (provider goodwill, user-consumed reset credit, or >=1h early fallback)
+		// fire dedicated immediate alerts and suppress duplicate scheduled reset notices for that window.
+		handledLargestWindow := ""
+		if ev.SpecialReset != nil && ac.EnableSpecialResetAlerts {
+			sr := ev.SpecialReset
+			handledLargestWindow = sr.WindowType
+			e.dispatchSpecialResetAlert(ctx, now, display, *sr)
+		}
+
+		if ev.WeeklyReset && handledLargestWindow != "weekly" && ac.EnableWeeklyMonthlyReset {
 			idleNote, wasIdle := e.consumeIdleForPeriodReset(provider, ev.BucketGroup, now, ev.PrevWeeklyUsedPct < ac.Idle5hThresholdPct)
 			key := quantizeTimeKey(ev.CurrResetWeeklyAt, 6*time.Hour)
 			if key == "none" {
@@ -697,6 +729,18 @@ func (e *Engine) HandlePollEvent(ctx context.Context, now time.Time, provider st
 				fmt.Sprintf("%s:%s:reset_weekly:%s", provider, ev.BucketGroup, key),
 				provider, ev.BucketGroup, "reset_weekly", "info",
 				fmt.Sprintf("[%s] Weekly quota reset", display), body)
+		}
+
+		if ev.MonthlyReset && handledLargestWindow != "monthly" && ac.EnableWeeklyMonthlyReset {
+			key := quantizeTimeKey(ev.CurrResetMonthlyAt, 24*time.Hour)
+			if key == "none" {
+				key = now.UTC().Format("2006-01")
+			}
+			e.dispatchResetGrouped(ctx, cfg, now,
+				fmt.Sprintf("%s:%s:reset_monthly:%s", provider, ev.BucketGroup, key),
+				provider, ev.BucketGroup, "reset_monthly", "info",
+				fmt.Sprintf("[%s] Monthly quota reset", display),
+				fmt.Sprintf("A fresh monthly allowance is now available for %s.", ev.BucketGroup))
 		}
 
 		if ev.FiveHourReset && ac.Enable5hReset {
@@ -888,17 +932,105 @@ func (e *Engine) NotifyMonthlyReset(ctx context.Context, now time.Time, provider
 		"Your monthly allowance has reset."+idleNote)
 }
 
-// NotifyCLIUpdate sends a deduplicated alert when a newer CLI version is available.
+// NotifyCLIUpdate sends a deduplicated alert when a newer CLI version is available on the hub host.
 func (e *Engine) NotifyCLIUpdate(ctx context.Context, now time.Time, provider, installed, latest string) {
+	cfg := e.getConfig()
+	e.NotifyHostCLIUpdate(ctx, now, provider, cfg.EffectiveHubHostID(), "hub", installed, latest, "")
+}
+
+// NotifyHostCLIUpdate sends a machine-scoped alert identifying exactly which host/container needs upgrading.
+func (e *Engine) NotifyHostCLIUpdate(ctx context.Context, now time.Time, provider, hostID, hostRole, installed, latest, updateHint string) {
 	cfg := e.getConfig()
 	if !cfg.Alerts.EnableCLIUpdateAlerts {
 		return
 	}
+	host := strings.TrimSpace(hostID)
+	if host == "" {
+		host = cfg.EffectiveHubHostID()
+	}
+	role := strings.TrimSpace(hostRole)
+	if role == "" {
+		role = "hub"
+	}
 	display := e.displayName(cfg, provider)
+	hint := strings.TrimSpace(updateHint)
+	if hint == "" {
+		if pc, ok := cfg.Providers[provider]; ok && pc.NPMPackage != "" {
+			if role == "hub" {
+				hint = fmt.Sprintf("rebuild hub container or run: npm i -g %s@latest", pc.NPMPackage)
+			} else {
+				hint = fmt.Sprintf("npm i -g %s@latest", pc.NPMPackage)
+			}
+		} else {
+			hint = fmt.Sprintf("update %s CLI on %s", provider, host)
+		}
+	}
+	body := fmt.Sprintf("Machine: %s (%s)\nInstalled: %s → Latest: %s\nUpdate: %s", host, role, installed, latest, hint)
 	_, _ = e.dispatchWithOptions(ctx, now,
-		fmt.Sprintf("%s:cli_update:%s", provider, latest),
+		fmt.Sprintf("%s:%s:cli_update:%s", provider, host, latest),
 		provider, "cli_update_available", "info",
-		fmt.Sprintf("[%s] CLI update available (%s → %s)", display, installed, latest),
-		"Consider updating the CLI binary inside the homelab container / dev machine.",
+		fmt.Sprintf("[%s] CLI update on %s (%s → %s)", display, host, installed, latest),
+		body,
 		DispatchOptions{})
+}
+
+func (e *Engine) dispatchSpecialResetAlert(ctx context.Context, now time.Time, display string, sr store.SpecialResetEvent) {
+	var rule, sev, title, body string
+	win := sr.WindowType
+	if win == "" {
+		win = "weekly"
+	}
+
+	switch sr.ResetKind {
+	case analytics.SpecialResetUserCredit:
+		rule = "reset_consumed_credit"
+		sev = "info"
+		title = fmt.Sprintf("[%s] Reset credit consumed (%s)", display, win)
+		creditDetail := fmt.Sprintf("Credits: %d → %d", sr.PrevCreditsCount, sr.NewCreditsCount)
+		if sr.CreditSummary != "" {
+			creditDetail += " (" + sr.CreditSummary + ")"
+		}
+		if sr.EarlyByHours >= 1.0 {
+			body = fmt.Sprintf(
+				"Consumed a reset credit on %s with %.1fh remaining before scheduled %s reset.\nUsage dropped %.1f%% → %.1f%% (+%.1f%% quota freed).\n%s",
+				sr.BucketGroup, sr.EarlyByHours, win, sr.PrevUsedPct, sr.NewUsedPct, sr.FreedPct, creditDetail,
+			)
+		} else {
+			body = fmt.Sprintf(
+				"Consumed a reset credit on %s (%s window).\nUsage dropped %.1f%% → %.1f%% (+%.1f%% quota freed).\n%s",
+				sr.BucketGroup, win, sr.PrevUsedPct, sr.NewUsedPct, sr.FreedPct, creditDetail,
+			)
+		}
+	case analytics.SpecialResetGoodwill:
+		rule = "reset_goodwill"
+		sev = "warning"
+		title = fmt.Sprintf("[%s] Sudden goodwill reset! (%s)", display, win)
+		body = fmt.Sprintf(
+			"Provider unexpectedly reset your %s quota on %s %.1fh before the scheduled reset.\nUsage dropped %.1f%% → %.1f%% (+%.1f%% bonus quota freed) — fresh capacity is ready now.",
+			win, sr.BucketGroup, sr.EarlyByHours, sr.PrevUsedPct, sr.NewUsedPct, sr.FreedPct,
+		)
+	default:
+		rule = "reset_early_unscheduled"
+		sev = "warning"
+		title = fmt.Sprintf("[%s] Early unscheduled %s reset", display, win)
+		body = fmt.Sprintf(
+			"Reset happened on %s while known %s reset was still %.1fh away (≥1h early).\nUsage dropped %.1f%% → %.1f%% (+%.1f%% freed). Open History → Special Resets to tag as goodwill or consumed credit.",
+			sr.BucketGroup, win, sr.EarlyByHours, sr.PrevUsedPct, sr.NewUsedPct, sr.FreedPct,
+		)
+	}
+
+	dedupeKey := fmt.Sprintf("%s:%s:special_reset:%s:%d", sr.Provider, sr.BucketGroup, win, sr.TS.UTC().Unix())
+	_, _ = e.dispatchWithOptions(ctx, now, dedupeKey, sr.Provider, rule, sev, title, body, DispatchOptions{
+		BucketGroup:  sr.BucketGroup,
+		Immediate:    true,
+		SkipCooldown: true,
+	})
+	_ = e.store.InsertActivityLog(store.ActivityLog{
+		TS:       now,
+		Level:    "info",
+		Provider: sr.Provider,
+		Source:   "poller",
+		Summary:  title,
+		Details:  sr.Reason,
+	})
 }
