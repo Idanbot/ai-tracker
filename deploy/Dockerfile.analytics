@@ -1,0 +1,27 @@
+FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim
+
+ARG PUID=1000
+ARG PGID=1000
+
+RUN groupadd -g "${PGID}" tracker || true && \
+    useradd -l -m -u "${PUID}" -g "${PGID}" -s /bin/sh tracker || true && \
+    mkdir -p /app /data && \
+    chown -R "${PUID}:${PGID}" /app /data
+
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    PYTHONUNBUFFERED=1
+
+COPY analytics/pyproject.toml analytics/uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+COPY analytics/src ./src
+RUN uv sync --frozen --no-dev && \
+    chown -R "${PUID}:${PGID}" /app
+
+USER ${PUID}:${PGID}
+EXPOSE 8095
+
+ENTRYPOINT ["/app/.venv/bin/ai-tracker-analytics"]
+CMD ["serve", "--db", "/data/ai-tracker.db", "--listen", "0.0.0.0:8095", "--interval-minutes", "15"]

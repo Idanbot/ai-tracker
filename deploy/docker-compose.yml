@@ -43,6 +43,7 @@ services:
       ENABLED_PROVIDERS: ${ENABLED_PROVIDERS:-codex,antigravity,opencode}
       HERMES_DATA_DIR: /mnt/hermes
       PROMETHEUS_URL: ${PROMETHEUS_URL:-http://prometheus:9090}
+      ANALYTICS_URL: ${ANALYTICS_URL:-http://analytics:8095}
     volumes:
       - hub_data:/data
       - ${CONFIG_FILE:-../config.example.yaml}:/etc/ai-tracker/config.yaml:ro
@@ -55,6 +56,25 @@ services:
       - ${CLAUDE_AUTH_DIR:-./data/empty-claude}:/home/tracker/.claude:ro
     expose:
       - "8080"
+
+  analytics:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.analytics
+      args:
+        PUID: ${PUID:-1000}
+        PGID: ${PGID:-1000}
+    container_name: ai-tracker-analytics
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - hub_data:/data
+    expose:
+      - "8095"
+    depends_on:
+      - hub
 
   prometheus:
     image: prom/prometheus:latest

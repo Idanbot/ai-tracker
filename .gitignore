@@ -35,6 +35,14 @@ web/.svelte-kit/
 plugins/opencode/node_modules/
 plugins/opencode/dist/
 
+# Python analytics (uv)
+analytics/.venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
 # OS / editor
 .DS_Store
 *.swp
