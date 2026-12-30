@@ -1,49 +1,91 @@
 package api
 
 import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
 	"math"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Idanbot/ai-tracker/internal/analytics"
 	"github.com/Idanbot/ai-tracker/internal/config"
+	"github.com/Idanbot/ai-tracker/internal/poller"
 	"github.com/Idanbot/ai-tracker/internal/store"
 )
 
-// DashboardBucketView combines latest official quota, live forward estimate, external drift, and 5h planner.
+// HostCLIVersionView reports one machine's installed CLI version alongside provenance, latest comparison & upgrade commands.
+type HostCLIVersionView struct {
+	HostID           string                  `json:"host_id"`
+	HostRole         string                  `json:"host_role"` // "hub" | "agent"
+	CLIBinary        string                  `json:"cli_binary,omitempty"`
+	BinaryPath       string                  `json:"binary_path,omitempty"`
+	ResolvedPath     string                  `json:"resolved_path,omitempty"`
+	Environment      string                  `json:"environment,omitempty"`
+	InstallSource    string                  `json:"install_source,omitempty"`
+	RawOutput        string                  `json:"raw_output,omitempty"`
+	InstalledVersion string                  `json:"installed_version"`
+	LatestVersion    string                  `json:"latest_version,omitempty"`
+	UpdateAvailable  bool                    `json:"update_available"`
+	UpdateHint       string                  `json:"update_hint,omitempty"`
+	UpgradeCommands  []poller.UpgradeCommand `json:"upgrade_commands,omitempty"`
+	ReportedAt       time.Time               `json:"reported_at"`
+}
+
+// ProviderHealthView enriches ProviderHealth with per-machine CLI provenance, registry metadata, and poll schedule.
+type ProviderHealthView struct {
+	store.ProviderHealth
+	DisplayName        string               `json:"display_name,omitempty"`
+	CLIBinary          string               `json:"cli_binary,omitempty"`
+	NPMPackage         string               `json:"npm_package,omitempty"`
+	ReleasesURL        string               `json:"releases_url,omitempty"`
+	VersionSourceURL   string               `json:"version_source_url,omitempty"`
+	PollIntervalMins   int                  `json:"poll_interval_minutes"`
+	Has5hLimitOverride string               `json:"has_5h_limit_override,omitempty"`
+	NextPollAt         *time.Time           `json:"next_poll_at,omitempty"`
+	HostVersions       []HostCLIVersionView `json:"host_versions,omitempty"`
+	OutdatedHosts      []string             `json:"outdated_hosts,omitempty"`
+}
+
+// DashboardBucketView combines latest official quota, live forward estimate, external drift, ratios, and planners.
 type DashboardBucketView struct {
-	Provider            string               `json:"provider"`
-	DisplayName         string               `json:"display_name"`
-	BucketGroup         string               `json:"bucket_group"`
-	PlanType            string               `json:"plan_type"`
-	Source              string               `json:"source"`
-	LastUpdatedAt       time.Time            `json:"last_updated_at"`
-	Has5hWindow         bool                 `json:"has_5h_window"`
-	Used5hPct           float64              `json:"used_5h_pct"`
-	Estimated5hPct      float64              `json:"estimated_5h_pct"`
-	Reset5hAt           *time.Time           `json:"reset_5h_at,omitempty"`
-	Idle5h              bool                 `json:"idle_5h"`
-	HasWeeklyWindow     bool                 `json:"has_weekly_window"`
-	UsedWeeklyPct       float64              `json:"used_weekly_pct"`
-	EstimatedWeeklyPct  float64              `json:"estimated_weekly_pct"`
-	ResetWeeklyAt       *time.Time           `json:"reset_weekly_at,omitempty"`
-	HasMonthlyWindow    bool                 `json:"has_monthly_window"`
-	UsedMonthlyPct      float64              `json:"used_monthly_pct"`
-	ResetMonthlyAt      *time.Time           `json:"reset_monthly_at,omitempty"`
-	ResetCreditsCount   int                  `json:"reset_credits_count"`
-	ResetCreditsSummary string               `json:"reset_credits_summary,omitempty"`
-	External5hPct       float64              `json:"external_5h_pct"`
-	ExternalWeeklyPct   float64              `json:"external_weekly_pct"`
-	ActiveLast5m        bool                 `json:"active_last_5m"`
-	LastActivityAt      *time.Time           `json:"last_activity_at,omitempty"`
-	RecentEvents5m      int                  `json:"recent_events_5m"`
-	RecentTokens5m      int64                `json:"recent_tokens_5m"`
-	ActiveModel         string               `json:"active_model,omitempty"`
-	LimitHit            bool                 `json:"limit_hit"`
-	LimitHitWindow      string               `json:"limit_hit_window,omitempty"`
-	Planner             analytics.WeeklyPlan `json:"planner"`
+	Provider            string                       `json:"provider"`
+	DisplayName         string                       `json:"display_name"`
+	BucketGroup         string                       `json:"bucket_group"`
+	PlanType            string                       `json:"plan_type"`
+	Source              string                       `json:"source"`
+	LastUpdatedAt       time.Time                    `json:"last_updated_at"`
+	Has5hWindow         bool                         `json:"has_5h_window"`
+	Used5hPct           float64                      `json:"used_5h_pct"`
+	Estimated5hPct      float64                      `json:"estimated_5h_pct"`
+	Reset5hAt           *time.Time                   `json:"reset_5h_at,omitempty"`
+	Idle5h              bool                         `json:"idle_5h"`
+	HasWeeklyWindow     bool                         `json:"has_weekly_window"`
+	UsedWeeklyPct       float64                      `json:"used_weekly_pct"`
+	EstimatedWeeklyPct  float64                      `json:"estimated_weekly_pct"`
+	ResetWeeklyAt       *time.Time                   `json:"reset_weekly_at,omitempty"`
+	HasMonthlyWindow    bool                         `json:"has_monthly_window"`
+	UsedMonthlyPct      float64                      `json:"used_monthly_pct"`
+	EstimatedMonthlyPct float64                      `json:"estimated_monthly_pct"`
+	ResetMonthlyAt      *time.Time                   `json:"reset_monthly_at,omitempty"`
+	ResetCreditsCount   int                          `json:"reset_credits_count"`
+	ResetCreditsSummary string                       `json:"reset_credits_summary,omitempty"`
+	External5hPct       float64                      `json:"external_5h_pct"`
+	ExternalWeeklyPct   float64                      `json:"external_weekly_pct"`
+	ActiveLast5m        bool                         `json:"active_last_5m"`
+	LastActivityAt      *time.Time                   `json:"last_activity_at,omitempty"`
+	RecentEvents5m      int                          `json:"recent_events_5m"`
+	RecentTokens5m      int64                        `json:"recent_tokens_5m"`
+	ActiveModel         string                       `json:"active_model,omitempty"`
+	LimitHit            bool                         `json:"limit_hit"`
+	LimitHitWindow      string                       `json:"limit_hit_window,omitempty"`
+	Ratios              analytics.BucketRatioProfile `json:"ratios"`
+	Planner             analytics.WeeklyPlan         `json:"planner"`
+	MonthlyPlanner      *analytics.MonthlyPlan       `json:"monthly_planner,omitempty"`
 }
 
 // AccountHistoryView exposes provider account-wide lifetime totals alongside period reconciliation.
@@ -99,15 +141,20 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	snaps, _ := s.store.LatestQuotaSnapshots()
 	snaps = store.FilterAuthoritativeSnapshots(snaps)
 	recent5m, _ := s.store.RecentProviderActivity(now.Add(-5 * time.Minute))
-	extAll, _ := s.store.SumAllExternalUsageTotals()
-	extWeeklyByProv := map[string]float64{}
-	extByBucket := map[string]map[string]float64{}
-	for _, ex := range extAll {
-		key := ex.Provider + ":" + ex.BucketGroup
-		if extByBucket[key] == nil {
-			extByBucket[key] = map[string]float64{}
+	weights := analytics.LoadModelWeightMap(s.store)
+
+	// Load 30d events for coding burn rates (reuse `events` when range already covers >= 30d).
+	burnEvents := events
+	if !isAll && days < 30 {
+		if ev30, err30 := s.store.ListUsageEventsSince("", now.AddDate(0, 0, -30)); err30 == nil {
+			burnEvents = ev30
 		}
-		extByBucket[key][ex.WindowType] += ex.DeltaPct
+	}
+
+	// Range-scoped external usage for ROI so historical drift never crushes TrackedQuotaShare over time.
+	extScoped, _ := s.store.SumExternalUsageSinceByBucket(since)
+	extWeeklyByProv := map[string]float64{}
+	for _, ex := range extScoped {
 		if ex.WindowType == "weekly" {
 			extWeeklyByProv[ex.Provider] += ex.DeltaPct
 		}
@@ -116,7 +163,8 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	trackedWeeklyByProv := map[string]float64{}
 	clientsByModel := map[string]map[string]bool{}
 	for _, ev := range events {
-		trackedWeeklyByProv[ev.Provider] += ev.EstimatedWeeklyPct
+		_, pw := analytics.EffectiveEventPct(ev, weights)
+		trackedWeeklyByProv[ev.Provider] += pw
 		mk := ev.Provider + "|" + ev.Model + "|" + ev.Effort
 		if clientsByModel[mk] == nil {
 			clientsByModel[mk] = map[string]bool{}
@@ -128,6 +176,8 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 	rem5ByProv := map[string]float64{}
 	remWByProv := map[string]float64{}
+	bucketRems := make([]analytics.BucketRemaining, 0, len(snaps))
+	evalsByBucket := make(map[string]analytics.BucketEvaluation, len(snaps))
 	var buckets []DashboardBucketView
 	for _, snap := range snaps {
 		pc := cfg.Providers[snap.Provider]
@@ -135,57 +185,50 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		if display == "" {
 			display = snap.Provider
 		}
-		has5h := snap.Has5hWindow
-		switch pc.Has5hLimitOverride {
-		case "true":
-			has5h = true
-		case "false":
-			has5h = false
-		}
-		est5, estW, _ := analytics.ForwardEstimate(s.store, snap, now)
-		idle5h := has5h && (snap.Reset5hAt == nil || snap.Reset5hAt.Year() <= 1971)
+		eval := analytics.EvaluateBucket(s.store, cfg, snap, burnEvents, weights, now)
+		evalsByBucket[snap.Provider+"|"+snap.BucketGroup] = eval
+		has5h := eval.Has5hWindow
+		est5 := eval.Estimated5hPct
+		estW := eval.EstimatedWeeklyPct
+		estM := eval.EstimatedMonthly
+		idle5h := eval.Idle5h
+		plan := eval.WeeklyPlan
 
-		ratio, _ := s.store.GetProviderWindowRatio(snap.Provider, snap.BucketGroup)
-		_, _, defRatio := analytics.DefaultPriors(snap.Provider)
-		rVal, rConf, rSamples := defRatio, 0.0, 0
-		if ratio != nil {
-			rVal, rConf, rSamples = ratio.WeeklyPctPer5h, ratio.Confidence, ratio.SamplesSeen
+		br := analytics.BucketRemaining{
+			Provider:    snap.Provider,
+			BucketGroup: snap.BucketGroup,
 		}
-		plan := analytics.EstimateWeeklyPlan(analytics.PlanInput{
-			Now:                     now,
-			Has5hWindow:             has5h,
-			Current5hUsedPct:        est5,
-			Current5hResetAt:        snap.Reset5hAt,
-			Current5hIdle:           idle5h,
-			HasWeeklyWindow:         snap.HasWeeklyWindow,
-			CurrentWeeklyUsedPct:    estW,
-			WeeklyResetAt:           snap.ResetWeeklyAt,
-			LearnedWeeklyPctPer5h:   rVal,
-			LearnedConfidence:       rConf,
-			LearnedSamples:          rSamples,
-			TargetRemainingPct:      cfg.Alerts.WeeklyTargetRemainingPct,
-			UnderuseLeadHours:       cfg.Alerts.WeeklyUnderuseLeadHours,
-			UnderuseMinRemainingPct: cfg.Alerts.WeeklyUnderuseMinRemainingPct,
-			ActiveHours:             cfg.ActiveHours,
-			Location:                cfg.Location(),
-		})
 		if has5h {
 			rem := math.Max(0, 100-est5)
+			br.Rem5hPct = rem
 			if cur, ok := rem5ByProv[snap.Provider]; !ok || rem < cur {
 				rem5ByProv[snap.Provider] = rem
 			}
 		}
 		if snap.HasWeeklyWindow {
 			rem := math.Max(0, 100-estW)
+			br.RemWeekly = rem
 			if cur, ok := remWByProv[snap.Provider]; !ok || rem < cur {
 				remWByProv[snap.Provider] = rem
 			}
 		}
-		bk := snap.Provider + ":" + snap.BucketGroup
+		bucketRems = append(bucketRems, br)
+
+		// Scope card external badges to the currently active 5h and weekly windows rather than lifetime totals.
+		start5h := now.Add(-5 * time.Hour)
+		if snap.Reset5hAt != nil && snap.Reset5hAt.Year() > 1971 && snap.Reset5hAt.After(now) {
+			start5h = snap.Reset5hAt.Add(-5 * time.Hour)
+		}
+		startW := now.Add(-7 * 24 * time.Hour)
+		if snap.ResetWeeklyAt != nil && snap.ResetWeeklyAt.Year() > 1971 && snap.ResetWeeklyAt.After(now) {
+			startW = snap.ResetWeeklyAt.Add(-7 * 24 * time.Hour)
+		}
 		var ext5, extW float64
-		if m := extByBucket[bk]; m != nil {
-			ext5 = m["5h"]
-			extW = m["weekly"]
+		if m5, err5 := s.store.SumExternalUsageSince(snap.Provider, snap.BucketGroup, start5h); err5 == nil {
+			ext5 = m5["5h"]
+		}
+		if mW, errW := s.store.SumExternalUsageSince(snap.Provider, snap.BucketGroup, startW); errW == nil {
+			extW = mW["weekly"]
 		}
 		var act5m bool
 		var lastAct *time.Time
@@ -203,7 +246,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		limitHit := false
 		limitWin := ""
 		switch {
-		case snap.HasMonthlyWindow && snap.UsedMonthlyPct >= 99.5:
+		case snap.HasMonthlyWindow && estM >= 99.5:
 			limitHit = true
 			limitWin = "monthly"
 		case snap.HasWeeklyWindow && estW >= 99.5:
@@ -231,6 +274,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			ResetWeeklyAt:       snap.ResetWeeklyAt,
 			HasMonthlyWindow:    snap.HasMonthlyWindow,
 			UsedMonthlyPct:      snap.UsedMonthlyPct,
+			EstimatedMonthlyPct: estM,
 			ResetMonthlyAt:      snap.ResetMonthlyAt,
 			ResetCreditsCount:   snap.ResetCreditsCount,
 			ResetCreditsSummary: snap.ResetCreditsSummary,
@@ -243,7 +287,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			ActiveModel:         actModel,
 			LimitHit:            limitHit,
 			LimitHitWindow:      limitWin,
+			Ratios:              eval.Ratios,
 			Planner:             plan,
+			MonthlyPlanner:      eval.MonthlyPlan,
 		})
 	}
 
@@ -282,7 +328,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(rois, func(i, j int) bool { return rois[i].Provider < rois[j].Provider })
 
-	workRows := analytics.ComputeWorkEstimates(events, rem5ByProv, remWByProv, adjRatio)
+	workRows := analytics.ComputeWorkEstimatesDetailed(events, bucketRems, rem5ByProv, remWByProv, adjRatio, weights)
 	workByKey := map[string]analytics.WorkEstimate{}
 	for _, wr := range workRows {
 		workByKey[wr.Provider+"|"+wr.Model+"|"+wr.Effort] = wr
@@ -328,28 +374,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		return models[i].APIEquivUSD > models[j].APIEquivUSD
 	})
 
-	type healthView struct {
-		store.ProviderHealth
-		NextPollAt *time.Time `json:"next_poll_at,omitempty"`
-	}
-	var nextDue map[string]time.Time
-	if s.scheduler != nil {
-		nextDue = s.scheduler.NextPollTimes()
-	}
-	var healthList []healthView
-	for name, pc := range cfg.Providers {
-		if !pc.Enabled {
-			continue
-		}
-		h, _ := s.store.GetProviderHealth(name)
-		hv := healthView{ProviderHealth: h}
-		if t, ok := nextDue[name]; ok && !t.IsZero() {
-			tc := t
-			hv.NextPollAt = &tc
-		}
-		healthList = append(healthList, hv)
-	}
-	sort.Slice(healthList, func(i, j int) bool { return healthList[i].Provider < healthList[j].Provider })
+	healthList := s.buildProviderHealthViews(cfg, now)
 
 	recentAlerts, _ := s.store.ListRecentAlerts(30)
 	if recentAlerts == nil {
@@ -398,10 +423,18 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	accountHistory := buildAccountHistory(cfg, s.store, since, sinceDate, now)
 
 	billingSummary := analytics.ComputeBillingSummary(cfg, plans, now)
+	utilization := s.computeUtilization(cfg, now, snaps, evalsByBucket, billingSummary)
+	hubHostID := cfg.EffectiveHubHostID()
+	specialResets, _ := s.store.ListSpecialResets("", "", now.AddDate(-1, 0, 0), 50)
+	if specialResets == nil {
+		specialResets = []store.SpecialResetEvent{}
+	}
+	specialResetsSummary := analytics.SummarizeSpecialResets(specialResets, now)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"generated_at":             now,
 		"timezone":                 cfg.Timezone,
+		"hub_host_id":              hubHostID,
 		"range_days":               days,
 		"range_label":              rangeLabel,
 		"active_hours":             cfg.ActiveHours,
@@ -417,7 +450,290 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		"account_history":          accountHistory,
 		"billing_plans":            plans,
 		"billing_summary":          billingSummary,
+		"utilization":              utilization,
+		"special_resets":           specialResets,
+		"special_resets_summary":   specialResetsSummary,
 	})
+}
+
+func (s *Server) computeUtilization(
+	cfg *config.Config,
+	now time.Time,
+	latestSnaps []store.QuotaSnapshot,
+	evals map[string]analytics.BucketEvaluation,
+	billing analytics.BillingSummary,
+) analytics.UtilizationReport {
+	history := analytics.BuildQuotaPeriodHistory(s.store, cfg, latestSnaps, evals, now, 24)
+	history14d, _ := s.store.ListQuotaSnapshotsSince(now.AddDate(0, 0, -14))
+	hourly, weekday, _ := s.store.ListHourlyAndWeekdayCadence(now.AddDate(0, 0, -90), cfg.Location())
+	recent15m, _ := s.store.RecentProviderActivity(now.Add(-15 * time.Minute))
+	cadence := analytics.BuildCadenceProfile(hourly, weekday, cfg.ActiveHours, cfg.Location())
+	forecasts := analytics.BuildBucketWindowForecasts(analytics.ForecastInput{
+		Now:          now,
+		Config:       cfg,
+		LatestSnaps:  latestSnaps,
+		HistorySnaps: history14d,
+		Evaluations:  evals,
+		RecentActive: recent15m,
+		Cadence:      cadence,
+	})
+	return analytics.ComputeUtilizationReport(cfg, billing, history, evals, forecasts, now)
+}
+
+func (s *Server) handlePeriodHistory(w http.ResponseWriter, r *http.Request) {
+	cfg := s.GetConfig()
+	now := time.Now().UTC()
+	limit := 24
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 104 {
+			limit = n
+		}
+	}
+	filterProv := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
+	filterBucket := strings.TrimSpace(r.URL.Query().Get("bucket"))
+
+	snaps, _ := s.store.LatestQuotaSnapshots()
+	snaps = store.FilterAuthoritativeSnapshots(snaps)
+	events30d, _ := s.store.ListUsageEventsSince("", now.AddDate(0, 0, -30))
+	weights := analytics.LoadModelWeightMap(s.store)
+	evals := make(map[string]analytics.BucketEvaluation, len(snaps))
+	for _, sn := range snaps {
+		evals[sn.Provider+"|"+sn.BucketGroup] = analytics.EvaluateBucket(s.store, cfg, sn, events30d, weights, now)
+	}
+
+	plans, _ := s.store.ListSubscriptionPlans()
+	billing := analytics.ComputeBillingSummary(cfg, plans, now)
+	history := analytics.BuildQuotaPeriodHistory(s.store, cfg, snaps, evals, now, limit)
+
+	history14d, _ := s.store.ListQuotaSnapshotsSince(now.AddDate(0, 0, -14))
+	hourly, weekday, _ := s.store.ListHourlyAndWeekdayCadence(now.AddDate(0, 0, -90), cfg.Location())
+	recent15m, _ := s.store.RecentProviderActivity(now.Add(-15 * time.Minute))
+	cadence := analytics.BuildCadenceProfile(hourly, weekday, cfg.ActiveHours, cfg.Location())
+	forecasts := analytics.BuildBucketWindowForecasts(analytics.ForecastInput{
+		Now:          now,
+		Config:       cfg,
+		LatestSnaps:  snaps,
+		HistorySnaps: history14d,
+		Evaluations:  evals,
+		RecentActive: recent15m,
+		Cadence:      cadence,
+	})
+	utilization := analytics.ComputeUtilizationReport(cfg, billing, history, evals, forecasts, now)
+
+	filtered := make([]analytics.BucketPeriodHistory, 0, len(history))
+	for _, bh := range history {
+		if filterProv != "" && filterProv != "all" && !strings.EqualFold(bh.Provider, filterProv) {
+			continue
+		}
+		if filterBucket != "" && filterBucket != "all" && bh.BucketGroup != filterBucket {
+			continue
+		}
+		if bh.WeeklyCycles == nil {
+			bh.WeeklyCycles = []analytics.QuotaPeriodEntry{}
+		}
+		if bh.MonthlyCycles == nil {
+			bh.MonthlyCycles = []analytics.QuotaPeriodEntry{}
+		}
+		filtered = append(filtered, bh)
+	}
+
+	srProv := filterProv
+	if srProv == "all" {
+		srProv = ""
+	}
+	srBucket := filterBucket
+	if srBucket == "all" {
+		srBucket = ""
+	}
+	specialResets, _ := s.store.ListSpecialResets(srProv, srBucket, now.AddDate(-1, 0, 0), 100)
+	if specialResets == nil {
+		specialResets = []store.SpecialResetEvent{}
+	}
+	specialResetsSummary := analytics.SummarizeSpecialResets(specialResets, now)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"generated_at":           now,
+		"timezone":               cfg.Timezone,
+		"buckets":                filtered,
+		"utilization":            utilization,
+		"special_resets":         specialResets,
+		"special_resets_summary": specialResetsSummary,
+	})
+}
+
+func (s *Server) handleListSpecialResets(w http.ResponseWriter, r *http.Request) {
+	now := time.Now().UTC()
+	prov := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
+	if prov == "all" {
+		prov = ""
+	}
+	bucket := strings.TrimSpace(r.URL.Query().Get("bucket"))
+	if bucket == "all" {
+		bucket = ""
+	}
+	limit := 100
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 500 {
+			limit = n
+		}
+	}
+	resets, err := s.store.ListSpecialResets(prov, bucket, now.AddDate(-1, 0, 0), limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if resets == nil {
+		resets = []store.SpecialResetEvent{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"resets":  resets,
+		"summary": analytics.SummarizeSpecialResets(resets, now),
+	})
+}
+
+func (s *Server) handleUpdateSpecialReset(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(strings.TrimSpace(r.PathValue("id")), 10, 64)
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid reset id"})
+		return
+	}
+	var body struct {
+		ResetKind string `json:"reset_kind"`
+		Note      string `json:"note"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON payload"})
+		return
+	}
+	kind := strings.ToLower(strings.TrimSpace(body.ResetKind))
+	switch kind {
+	case analytics.SpecialResetGoodwill, analytics.SpecialResetUserCredit, analytics.SpecialResetEarlyUnscheduled:
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "reset_kind must be goodwill, user_credit, or early_unscheduled"})
+		return
+	}
+	updated, err := s.store.UpdateSpecialResetClassification(id, kind, strings.TrimSpace(body.Note))
+	if errors.Is(err, sql.ErrNoRows) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "special reset not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	now := time.Now().UTC()
+	_ = s.store.InsertActivityLog(store.ActivityLog{
+		TS:       now,
+		Level:    "info",
+		Provider: updated.Provider,
+		Source:   "calibrate",
+		Summary:  "Reclassified special reset #" + strconv.FormatInt(id, 10) + " as " + kind,
+		Details:  updated.Note,
+	})
+	all, _ := s.store.ListSpecialResets("", "", now.AddDate(-1, 0, 0), 100)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"reset":   updated,
+		"summary": analytics.SummarizeSpecialResets(all, now),
+	})
+}
+
+func (s *Server) buildProviderHealthViews(cfg *config.Config, now time.Time) []ProviderHealthView {
+	var nextDue map[string]time.Time
+	if s.scheduler != nil {
+		nextDue = s.scheduler.NextPollTimes()
+	}
+	allHostVers, _ := s.store.ListHostCLIVersions("")
+	hostVersByProv := map[string][]store.HostCLIVersion{}
+	for _, hv := range allHostVers {
+		hostVersByProv[hv.Provider] = append(hostVersByProv[hv.Provider], hv)
+	}
+	hubHostID := cfg.EffectiveHubHostID()
+	var healthList []ProviderHealthView
+	for name, pc := range cfg.Providers {
+		if !pc.Enabled {
+			continue
+		}
+		h, _ := s.store.GetProviderHealth(name)
+		if h.CheckedHostID == "" && h.InstalledCLIVersion != "" {
+			h.CheckedHostID = hubHostID
+		}
+		display := pc.DisplayName
+		if display == "" {
+			display = name
+		}
+		effPoll := cfg.Polling.IntervalMinutes
+		if pc.PollIntervalMinutes > 0 {
+			effPoll = pc.PollIntervalMinutes
+		}
+		hv := ProviderHealthView{
+			ProviderHealth:     h,
+			DisplayName:        display,
+			CLIBinary:          pc.CLIBinary,
+			NPMPackage:         pc.NPMPackage,
+			ReleasesURL:        pc.ReleasesURL,
+			VersionSourceURL:   poller.VersionSourceURL(pc),
+			PollIntervalMins:   effPoll,
+			Has5hLimitOverride: pc.Has5hLimitOverride,
+		}
+		if t, ok := nextDue[name]; ok && !t.IsZero() {
+			tc := t
+			hv.NextPollAt = &tc
+		}
+		rawHosts := hostVersByProv[name]
+		if len(rawHosts) == 0 && h.InstalledCLIVersion != "" {
+			ts := now
+			if h.LastVersionCheckAt != nil {
+				ts = *h.LastVersionCheckAt
+			}
+			prov := poller.InspectBinaryProvenance(pc.CLIBinary)
+			rawHosts = []store.HostCLIVersion{{
+				Provider:         name,
+				HostID:           h.CheckedHostID,
+				HostRole:         "hub",
+				CLIBinary:        pc.CLIBinary,
+				BinaryPath:       prov.BinaryPath,
+				ResolvedPath:     prov.ResolvedPath,
+				Environment:      prov.Environment,
+				InstallSource:    prov.InstallSource,
+				InstalledVersion: h.InstalledCLIVersion,
+				UpdateHint:       poller.UpdateHintFor(name, "hub", pc),
+				ReportedAt:       ts,
+			}}
+		}
+		anyHostOutdated := h.UpdateAvailable
+		for _, rh := range rawHosts {
+			outdated := rh.InstalledVersion != "" && h.LatestCLIVersion != "" && poller.CompareSemver(rh.InstalledVersion, h.LatestCLIVersion) < 0
+			if outdated {
+				anyHostOutdated = true
+				hv.OutdatedHosts = append(hv.OutdatedHosts, rh.HostID)
+			}
+			hint := rh.UpdateHint
+			if hint == "" {
+				hint = poller.UpdateHintFor(name, rh.HostRole, pc)
+			}
+			cmds := poller.BuildUpgradeCommands(name, rh.HostID, rh.HostRole, rh.Environment, rh.BinaryPath, rh.ResolvedPath, pc)
+			hv.HostVersions = append(hv.HostVersions, HostCLIVersionView{
+				HostID:           rh.HostID,
+				HostRole:         rh.HostRole,
+				CLIBinary:        rh.CLIBinary,
+				BinaryPath:       rh.BinaryPath,
+				ResolvedPath:     rh.ResolvedPath,
+				Environment:      rh.Environment,
+				InstallSource:    rh.InstallSource,
+				RawOutput:        rh.RawOutput,
+				InstalledVersion: rh.InstalledVersion,
+				LatestVersion:    h.LatestCLIVersion,
+				UpdateAvailable:  outdated,
+				UpdateHint:       hint,
+				UpgradeCommands:  cmds,
+				ReportedAt:       rh.ReportedAt,
+			})
+		}
+		hv.UpdateAvailable = anyHostOutdated
+		healthList = append(healthList, hv)
+	}
+	sort.Slice(healthList, func(i, j int) bool { return healthList[i].Provider < healthList[j].Provider })
+	return healthList
 }
 
 func buildAccountHistory(cfg *config.Config, st *store.Store, since time.Time, sinceDate string, now time.Time) []AccountHistoryView {

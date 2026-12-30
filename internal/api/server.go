@@ -2,6 +2,7 @@ package api
 
 import (
 	"compress/gzip"
+	"context"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
@@ -26,14 +27,15 @@ import (
 
 // Server wires REST endpoints, OTLP ingestion, Prometheus /metrics, and static SvelteKit hosting.
 type Server struct {
-	mu        sync.RWMutex
-	cfg       *config.Config
-	store     *store.Store
-	scheduler *poller.Scheduler
-	alerts    *alerts.Engine
-	exporter  *metrics.Exporter
-	webDir    string
-	mux       *http.ServeMux
+	mu             sync.RWMutex
+	cfg            *config.Config
+	store          *store.Store
+	scheduler      *poller.Scheduler
+	versionChecker *poller.VersionChecker
+	alerts         *alerts.Engine
+	exporter       *metrics.Exporter
+	webDir         string
+	mux            *http.ServeMux
 }
 
 // NewServer constructs the HTTP API server.
@@ -76,6 +78,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/dashboard", s.handleDashboard)
 	s.mux.HandleFunc("GET /api/v1/timeseries", s.handleTimeseries)
 	s.mux.HandleFunc("GET /api/v1/static-charts", s.handleStaticCharts)
+	s.mux.HandleFunc("GET /api/v1/analytics/probabilistic", s.handleGetProbabilisticAnalytics)
+	s.mux.HandleFunc("POST /api/v1/analytics/refresh", s.handleRefreshProbabilisticAnalytics)
+	s.mux.HandleFunc("GET /api/v1/history/periods", s.handlePeriodHistory)
+	s.mux.HandleFunc("GET /api/v1/resets/special", s.handleListSpecialResets)
+	s.mux.HandleFunc("PATCH /api/v1/resets/special/{id}", s.handleUpdateSpecialReset)
 	s.mux.HandleFunc("GET /api/v1/billing/plans", s.handleListBillingPlans)
 	s.mux.HandleFunc("POST /api/v1/billing/plans", s.handleCreateBillingPlan)
 	s.mux.HandleFunc("PUT /api/v1/billing/plans/{id}", s.handleUpdateBillingPlan)
@@ -87,8 +94,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/v1/logs/{id}", s.handleDeleteLog)
 	s.mux.HandleFunc("GET /api/v1/settings", s.handleGetSettings)
 	s.mux.HandleFunc("PUT /api/v1/settings", s.handlePutSettings)
+	s.mux.HandleFunc("GET /api/v1/ratios", s.handleListRatios)
+	s.mux.HandleFunc("DELETE /api/v1/ratios/{provider}/{bucket}", s.handleResetBucketRatios)
 	s.mux.HandleFunc("POST /api/v1/calibrate", s.handleCalibrate)
 	s.mux.HandleFunc("POST /api/v1/providers/{provider}/poll", s.handleManualPoll)
+	s.mux.HandleFunc("POST /api/v1/providers/{provider}/check-version", s.handleCheckProviderVersion)
 	s.mux.HandleFunc("POST /api/v1/providers/{provider}/retry-auth", s.handleRetryAuth)
 	s.mux.HandleFunc("POST /api/v1/alerts/test", s.handleTestAlert)
 	s.mux.HandleFunc("POST /api/v1/alerts/morning-brief", s.handleSendMorningBrief)
@@ -227,6 +237,31 @@ func (s *Server) persistBatch(batch ingest.BatchResult) (int, error) {
 			return inserted, err
 		}
 		_, _ = analytics.ReconcileSnapshot(s.store, prev, snap)
+	}
+	for _, hv := range batch.CLIVersions {
+		if hv.ReportedAt.IsZero() {
+			hv.ReportedAt = time.Now().UTC()
+		}
+		if hv.HostRole == "" {
+			hv.HostRole = "agent"
+		}
+		if err := s.store.UpsertHostCLIVersion(hv); err != nil {
+			continue
+		}
+		h, herr := s.store.GetProviderHealth(hv.Provider)
+		if herr == nil && h.LatestCLIVersion != "" && hv.InstalledVersion != "" && poller.CompareSemver(hv.InstalledVersion, h.LatestCLIVersion) < 0 {
+			if !h.UpdateAvailable {
+				h.UpdateAvailable = true
+				_ = s.store.UpsertProviderHealth(h)
+			}
+			if s.alerts != nil {
+				hint := hv.UpdateHint
+				if hint == "" {
+					hint = poller.UpdateHintFor(hv.Provider, hv.HostRole, cfg.Providers[hv.Provider])
+				}
+				s.alerts.NotifyHostCLIUpdate(context.Background(), time.Now().UTC(), hv.Provider, hv.HostID, hv.HostRole, hv.InstalledVersion, h.LatestCLIVersion, hint)
+			}
+		}
 	}
 	return inserted, nil
 }
@@ -386,6 +421,73 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.GetConfig().ToRuntimeSettings())
 }
 
+func (s *Server) buildRatiosPayload(now time.Time) map[string]any {
+	cfg := s.GetConfig()
+	snaps, _ := s.store.LatestQuotaSnapshots()
+	snaps = store.FilterAuthoritativeSnapshots(snaps)
+
+	type bucketRatioDetail struct {
+		analytics.BucketRatioProfile
+		DisplayName   string                    `json:"display_name"`
+		RecentSamples []store.WindowRatioSample `json:"recent_samples"`
+	}
+	buckets := make([]bucketRatioDetail, 0, len(snaps))
+	for _, snap := range snaps {
+		pc := cfg.Providers[snap.Provider]
+		display := pc.DisplayName
+		if display == "" {
+			display = snap.Provider
+		}
+		has5h := analytics.EffectiveHas5h(cfg, snap)
+		prof := analytics.LoadBucketRatioProfile(s.store, cfg, snap, has5h, now)
+		recent, _ := s.store.ListWindowRatioSamples(snap.Provider, snap.BucketGroup, "", 12)
+		if recent == nil {
+			recent = []store.WindowRatioSample{}
+		}
+		buckets = append(buckets, bucketRatioDetail{
+			BucketRatioProfile: prof,
+			DisplayName:        display,
+			RecentSamples:      recent,
+		})
+	}
+	weights, _ := s.store.ListModelWeights()
+	if weights == nil {
+		weights = []store.ModelWeight{}
+	}
+	return map[string]any{
+		"generated_at":  now,
+		"buckets":       buckets,
+		"model_weights": weights,
+	}
+}
+
+func (s *Server) handleListRatios(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.buildRatiosPayload(time.Now().UTC()))
+}
+
+func (s *Server) handleResetBucketRatios(w http.ResponseWriter, r *http.Request) {
+	prov := strings.ToLower(strings.TrimSpace(r.PathValue("provider")))
+	bucket := strings.TrimSpace(r.PathValue("bucket"))
+	if prov == "" || bucket == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "provider and bucket are required"})
+		return
+	}
+	if err := s.store.DeleteWindowRatioData(prov, bucket); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	now := time.Now().UTC()
+	_ = s.store.InsertActivityLog(store.ActivityLog{
+		TS:       now,
+		Level:    "info",
+		Provider: prov,
+		Source:   "calibrate",
+		Summary:  "Reset learned window ratios for " + prov + " (" + bucket + ")",
+		Details:  "Cleared empirical ratio samples and cycle baselines; falling back to configured/default priors.",
+	})
+	writeJSON(w, http.StatusOK, s.buildRatiosPayload(now))
+}
+
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	rs := s.GetConfig().ToRuntimeSettings()
 	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&rs); err != nil {
@@ -524,6 +626,50 @@ func (s *Server) handleManualPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"snapshots": snaps})
+}
+
+func (s *Server) handleCheckProviderVersion(w http.ResponseWriter, r *http.Request) {
+	prov := strings.ToLower(strings.TrimSpace(r.PathValue("provider")))
+	cfg := s.GetConfig()
+	pc, ok := cfg.Providers[prov]
+	if !ok || !pc.Enabled {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown or disabled provider: " + prov})
+		return
+	}
+	if pc.CLIBinary == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "provider has no CLI binary configured"})
+		return
+	}
+	vc := s.versionChecker
+	if vc == nil {
+		vc = &poller.VersionChecker{
+			Store:    s.store,
+			HostID:   cfg.EffectiveHubHostID(),
+			HostRole: "hub",
+		}
+	}
+	if err := vc.CheckProvider(r.Context(), prov, pc); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	now := time.Now().UTC()
+	_ = s.store.InsertActivityLog(store.ActivityLog{
+		TS:       now,
+		Level:    "info",
+		Provider: prov,
+		Source:   "poller",
+		Summary:  "Manual CLI version check completed for " + prov,
+		Details:  "Checked on hub host " + cfg.EffectiveHubHostID(),
+	})
+	var matched *ProviderHealthView
+	for _, hv := range s.buildProviderHealthViews(cfg, now) {
+		if hv.Provider == prov {
+			c := hv
+			matched = &c
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"health": matched})
 }
 
 func (s *Server) handleRetryAuth(w http.ResponseWriter, r *http.Request) {

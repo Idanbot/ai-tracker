@@ -41,7 +41,7 @@ func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 		since = time.Unix(0, 0).UTC()
 	}
 
-	dailyTokens, err := s.store.ListDailyTokenSeriesSince(since)
+	dailyTokens, err := s.store.ListDailyTokenSeriesSinceInLocation(since, cfg.Location())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -63,7 +63,7 @@ func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 		"quota_series": quotaSeries,
 	}
 	if !skipStatic {
-		resp["activity_heatmap"] = buildActivityHeatmap(s.store, now)
+		resp["activity_heatmap"] = buildActivityHeatmap(s.store, now, cfg.Location())
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -73,7 +73,7 @@ func (s *Server) handleStaticCharts(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	loc := cfg.Location()
 
-	heatmap := buildActivityHeatmap(s.store, now)
+	heatmap := buildActivityHeatmap(s.store, now, loc)
 	weeklyQuota, quotaSource := buildQuotaSeries(r.Context(), cfg, s.store, now.Add(-7*24*time.Hour), now)
 
 	hourly, weekday, err := s.store.ListHourlyAndWeekdayCadence(now.AddDate(0, 0, -90), loc)
@@ -137,22 +137,64 @@ func (s *Server) handleStaticCharts(w http.ResponseWriter, r *http.Request) {
 		FavoriteModel:  favModel,
 	})
 
+	// Build server-side waking-hours-aware trajectory forecasts and previous-week ghost overlay.
+	latestSnaps, _ := s.store.LatestQuotaSnapshots()
+	latestSnaps = store.FilterAuthoritativeSnapshots(latestSnaps)
+	history14d, _ := s.store.ListQuotaSnapshotsSince(now.AddDate(0, 0, -14))
+	recent15m, _ := s.store.RecentProviderActivity(now.Add(-15 * time.Minute))
+	weights := analytics.LoadModelWeightMap(s.store)
+	since30d := now.AddDate(0, 0, -30)
+	events30d := make([]store.UsageEvent, 0, len(allEvents))
+	for _, ev := range allEvents {
+		if !ev.TS.Before(since30d) {
+			events30d = append(events30d, ev)
+		}
+	}
+	evals := make(map[string]analytics.BucketEvaluation, len(latestSnaps))
+	for _, sn := range latestSnaps {
+		evals[sn.Provider+"|"+sn.BucketGroup] = analytics.EvaluateBucket(s.store, cfg, sn, events30d, weights, now)
+	}
+	cadence := analytics.BuildCadenceProfile(hourly, weekday, cfg.ActiveHours, loc)
+	forecasts := analytics.BuildBucketWindowForecasts(analytics.ForecastInput{
+		Now:          now,
+		Config:       cfg,
+		LatestSnaps:  latestSnaps,
+		HistorySnaps: history14d,
+		Evaluations:  evals,
+		RecentActive: recent15m,
+		Cadence:      cadence,
+	})
+	if forecasts == nil {
+		forecasts = []analytics.BucketWindowForecast{}
+	}
+	prevCycleWeekly := analytics.BuildPreviousCycleWeeklySeries(latestSnaps, history14d, now)
+	if prevCycleWeekly == nil {
+		prevCycleWeekly = []analytics.PreviousCyclePoint{}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"generated_at":        now,
-		"timezone":            cfg.Timezone,
-		"quota_source":        quotaSource,
-		"weekly_quota_series": weeklyQuota,
-		"activity_heatmap":    heatmap,
-		"hourly_cadence":      hourly,
-		"weekday_cadence":     weekday,
-		"insights":            insights,
+		"generated_at":          now,
+		"timezone":              cfg.Timezone,
+		"active_hours":          cfg.ActiveHours,
+		"target_remaining_pct":  cfg.Alerts.WeeklyTargetRemainingPct,
+		"quota_source":          quotaSource,
+		"weekly_quota_series":   weeklyQuota,
+		"previous_cycle_weekly": prevCycleWeekly,
+		"forecasts":             forecasts,
+		"activity_heatmap":      heatmap,
+		"hourly_cadence":        hourly,
+		"weekday_cadence":       weekday,
+		"insights":              insights,
 	})
 }
 
-func buildActivityHeatmap(st *store.Store, now time.Time) []HeatmapDay {
+func buildActivityHeatmap(st *store.Store, now time.Time, loc *time.Location) []HeatmapDay {
+	if loc == nil {
+		loc = time.UTC
+	}
 	heatmapSince := now.AddDate(0, 0, -365)
-	heatmapSinceStr := heatmapSince.Format("2006-01-02")
-	localAll, _ := st.ListDailyTokenSeriesSince(heatmapSince)
+	heatmapSinceStr := heatmapSince.In(loc).Format("2006-01-02")
+	localAll, _ := st.ListDailyTokenSeriesSinceInLocation(heatmapSince, loc)
 	codexLocalByDay := map[string]int64{}
 	otherByDay := map[string]int64{}
 	for _, pt := range localAll {
@@ -250,6 +292,16 @@ func buildQuotaSeries(ctx context.Context, cfg *config.Config, st *store.Store, 
 					Official: sn.Used5hPct,
 				})
 			}
+			if sn.HasMonthlyWindow {
+				sqlitePts = append(sqlitePts, QuotaSeriesPoint{
+					TS:       ts,
+					Provider: sn.Provider,
+					Bucket:   sn.BucketGroup,
+					Window:   "monthly",
+					Pct:      sn.UsedMonthlyPct,
+					Official: sn.UsedMonthlyPct,
+				})
+			}
 		}
 	}
 
@@ -319,12 +371,41 @@ func queryPrometheusQuotaSeries(ctx context.Context, baseURL string, start, end 
 	if stepSec < 60 {
 		stepSec = 60
 	}
+	estPts, ok := queryPrometheusMetricRange(ctx, baseURL, `ai_tracker_quota_estimated_percent{window=~"5h|weekly|monthly"}`, start, end, stepSec)
+	if !ok {
+		return nil, false
+	}
+	offPts, offOK := queryPrometheusMetricRange(ctx, baseURL, `ai_tracker_quota_used_percent{window=~"5h|weekly|monthly"}`, start, end, stepSec)
+	if offOK && len(offPts) > 0 {
+		offByKey := make(map[string]float64, len(offPts))
+		for _, op := range offPts {
+			minKey := op.TS
+			if len(minKey) >= 16 {
+				minKey = minKey[:16]
+			}
+			offByKey[op.Provider+"|"+op.Bucket+"|"+op.Window+"|"+minKey] = op.Pct
+		}
+		for i := range estPts {
+			minKey := estPts[i].TS
+			if len(minKey) >= 16 {
+				minKey = minKey[:16]
+			}
+			if v, found := offByKey[estPts[i].Provider+"|"+estPts[i].Bucket+"|"+estPts[i].Window+"|"+minKey]; found {
+				estPts[i].Official = v
+			}
+		}
+	}
+	sort.Slice(estPts, func(i, j int) bool { return estPts[i].TS < estPts[j].TS })
+	return estPts, true
+}
+
+func queryPrometheusMetricRange(ctx context.Context, baseURL, expr string, start, end time.Time, stepSec int) ([]QuotaSeriesPoint, bool) {
 	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
 	u := fmt.Sprintf("%s/api/v1/query_range?query=%s&start=%d&end=%d&step=%ds",
 		baseURL,
-		url.QueryEscape(`ai_tracker_quota_estimated_percent{window=~"5h|weekly"}`),
+		url.QueryEscape(expr),
 		start.Unix(),
 		end.Unix(),
 		stepSec,
@@ -381,6 +462,5 @@ func queryPrometheusQuotaSeries(ctx context.Context, baseURL string, start, end 
 			})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].TS < out[j].TS })
 	return out, true
 }

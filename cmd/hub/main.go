@@ -110,6 +110,11 @@ func main() {
 	srvRef = api.NewServer(cfg, s, sched, alertEng, exp, cfg.WebDir)
 
 	if !*demoSeed {
+		if n, berr := analytics.BackfillSpecialResetsFromSnapshots(s, time.Now().UTC().AddDate(-1, 0, 0)); berr != nil {
+			log.Printf("special reset backfill warning: %v", berr)
+		} else if n > 0 {
+			log.Printf("backfilled %d special largest-window reset(s) from historical snapshots", n)
+		}
 		go sched.Run(ctx)
 		go runHermesWatcher(ctx, s, getCfg)
 		if strings.ToLower(strings.TrimSpace(os.Getenv("AI_TRACKER_LOCAL_SCAN"))) != "false" {
@@ -320,34 +325,14 @@ func runAlertLoop(ctx context.Context, s *store.Store, eng *alerts.Engine, getCf
 			_, _ = eng.FlushQuietQueue(ctx, now)
 			snaps, _ := s.LatestQuotaSnapshots()
 			snaps = store.FilterAuthoritativeSnapshots(snaps)
+			events30d, _ := s.ListUsageEventsSince("", now.AddDate(0, 0, -30))
+			weights := analytics.LoadModelWeightMap(s)
 			for _, snap := range snaps {
-				est5, estW, _ := analytics.ForwardEstimate(s, snap, now)
-				ratio, _ := s.GetProviderWindowRatio(snap.Provider, snap.BucketGroup)
-				_, _, defRatio := analytics.DefaultPriors(snap.Provider)
-				rVal, rConf, rSamples := defRatio, 0.0, 0
-				if ratio != nil {
-					rVal, rConf, rSamples = ratio.WeeklyPctPer5h, ratio.Confidence, ratio.SamplesSeen
-				}
-				idle5 := snap.Has5hWindow && (snap.Reset5hAt == nil || snap.Reset5hAt.Year() <= 1971)
-				plan := analytics.EstimateWeeklyPlan(analytics.PlanInput{
-					Now:                     now,
-					Has5hWindow:             snap.Has5hWindow,
-					Current5hUsedPct:        est5,
-					Current5hResetAt:        snap.Reset5hAt,
-					Current5hIdle:           idle5,
-					HasWeeklyWindow:         snap.HasWeeklyWindow,
-					CurrentWeeklyUsedPct:    estW,
-					WeeklyResetAt:           snap.ResetWeeklyAt,
-					LearnedWeeklyPctPer5h:   rVal,
-					LearnedConfidence:       rConf,
-					LearnedSamples:          rSamples,
-					TargetRemainingPct:      cfg.Alerts.WeeklyTargetRemainingPct,
-					UnderuseLeadHours:       cfg.Alerts.WeeklyUnderuseLeadHours,
-					UnderuseMinRemainingPct: cfg.Alerts.WeeklyUnderuseMinRemainingPct,
-					ActiveHours:             cfg.ActiveHours,
-					Location:                cfg.Location(),
-				})
-				eng.EvaluateSnapshot(ctx, now, snap, est5, estW, plan)
+				eval := analytics.EvaluateBucket(s, cfg, snap, events30d, weights, now)
+				snapEff := snap
+				snapEff.Has5hWindow = eval.Has5hWindow
+				snapEff.UsedMonthlyPct = eval.EstimatedMonthly
+				eng.EvaluateSnapshot(ctx, now, snapEff, eval.Estimated5hPct, eval.EstimatedWeeklyPct, eval.WeeklyPlan)
 			}
 			for name, pc := range cfg.Providers {
 				if pc.Enabled {
@@ -361,9 +346,11 @@ func runAlertLoop(ctx context.Context, s *store.Store, eng *alerts.Engine, getCf
 
 func runVersionChecker(ctx context.Context, s *store.Store, sched *poller.Scheduler, eng *alerts.Engine, getCfg func() *config.Config) {
 	vc := &poller.VersionChecker{
-		Store: s,
-		OnUpdate: func(provider, installed, latest string) {
-			eng.NotifyCLIUpdate(ctx, time.Now().UTC(), provider, installed, latest)
+		Store:    s,
+		HostID:   getCfg().EffectiveHubHostID(),
+		HostRole: "hub",
+		OnHostUpdate: func(provider, hostID, hostRole, installed, latest, updateHint string) {
+			eng.NotifyHostCLIUpdate(ctx, time.Now().UTC(), provider, hostID, hostRole, installed, latest, updateHint)
 		},
 	}
 	timer := time.NewTimer(sched.InitialJitterDelay(getCfg().Polling))

@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/Idanbot/ai-tracker/internal/alerts"
 	"github.com/Idanbot/ai-tracker/internal/config"
 	"github.com/Idanbot/ai-tracker/internal/metrics"
+	"github.com/Idanbot/ai-tracker/internal/poller"
 	"github.com/Idanbot/ai-tracker/internal/store"
 )
 
@@ -496,5 +498,464 @@ func TestLogsAcknowledgeAndClearEndpoints(t *testing.T) {
 	}
 	if len(verifyResp.Logs) != 1 || verifyResp.Logs[0].Level != "info" || verifyResp.LogCounts["issues_total"] != 0 {
 		t.Fatalf("expected only info log remaining, got %+v", verifyResp)
+	}
+}
+
+func TestRatiosEndpointsForecastsAndScopedExternalDrift(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "api-ratios.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	cfg := config.DefaultConfig()
+	now := time.Now().UTC()
+	if err := SeedDemoData(s, cfg, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Insert an ancient 120-day-old external drift spike that must NOT inflate 7d ROI or card badges.
+	if err := s.InsertExternalUsage(store.ExternalUsageEvent{
+		TS:          now.AddDate(0, 0, -120),
+		Provider:    "opencode",
+		BucketGroup: "opencode-go",
+		WindowType:  "weekly",
+		DeltaPct:    500.0,
+		Note:        "ancient external drift",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer(cfg, s, nil, alerts.NewEngine(s, func() *config.Config { return cfg }, nil), metrics.NewExporter(), t.TempDir())
+	handler := srv.Handler()
+
+	// 1. Dashboard returns ratios, monthly_planner, and range-scoped external drift.
+	reqDash := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard?range=7d", nil)
+	recDash := httptest.NewRecorder()
+	handler.ServeHTTP(recDash, reqDash)
+	if recDash.Code != http.StatusOK {
+		t.Fatalf("expected 200 dashboard, got %d body=%s", recDash.Code, recDash.Body.String())
+	}
+	var dash struct {
+		Buckets []DashboardBucketView `json:"buckets"`
+		ROI     []struct {
+			Provider          string  `json:"provider"`
+			ExternalWeeklyPct float64 `json:"external_weekly_pct"`
+		} `json:"roi"`
+	}
+	if err := json.Unmarshal(recDash.Body.Bytes(), &dash); err != nil {
+		t.Fatal(err)
+	}
+	foundOC := false
+	for _, b := range dash.Buckets {
+		if b.Provider == "opencode" {
+			foundOC = true
+			if b.ExternalWeeklyPct > 1.0 {
+				t.Fatalf("ancient 120d external drift leaked into active window badge: %.1f", b.ExternalWeeklyPct)
+			}
+			if b.Ratios.FiveHToWeekly == nil || b.Ratios.WeeklyToMonthly == nil || b.Ratios.FiveHToMonthly == nil {
+				t.Fatalf("expected complete opencode ratio profile on dashboard, got %+v", b.Ratios)
+			}
+			if b.MonthlyPlanner == nil || b.MonthlyPlanner.Exact5hBlocksMid <= 0 {
+				t.Fatalf("expected opencode monthly_planner with chained 5h blocks, got %+v", b.MonthlyPlanner)
+			}
+		}
+	}
+	if !foundOC {
+		t.Fatal("expected opencode bucket in dashboard")
+	}
+	for _, r := range dash.ROI {
+		if r.Provider == "opencode" && r.ExternalWeeklyPct > 1.0 {
+			t.Fatalf("ancient 120d external drift leaked into 7d ROI: %.1f", r.ExternalWeeklyPct)
+		}
+	}
+
+	// 2. Static charts returns server-side forecasts and previous_cycle_weekly ghost points.
+	reqSC := httptest.NewRequest(http.MethodGet, "/api/v1/static-charts", nil)
+	recSC := httptest.NewRecorder()
+	handler.ServeHTTP(recSC, reqSC)
+	if recSC.Code != http.StatusOK {
+		t.Fatalf("expected 200 static-charts, got %d", recSC.Code)
+	}
+	var sc struct {
+		Forecasts           []map[string]any `json:"forecasts"`
+		PreviousCycleWeekly []map[string]any `json:"previous_cycle_weekly"`
+	}
+	if err := json.Unmarshal(recSC.Body.Bytes(), &sc); err != nil {
+		t.Fatal(err)
+	}
+	if len(sc.Forecasts) < 6 {
+		t.Fatalf("expected forecasts across buckets & windows, got %d", len(sc.Forecasts))
+	}
+	if len(sc.PreviousCycleWeekly) == 0 {
+		t.Fatal("expected previous_cycle_weekly ghost series populated from 14d demo snapshots")
+	}
+
+	// 3. GET /api/v1/ratios and DELETE /api/v1/ratios/codex/codex.
+	reqRatios := httptest.NewRequest(http.MethodGet, "/api/v1/ratios", nil)
+	recRatios := httptest.NewRecorder()
+	handler.ServeHTTP(recRatios, reqRatios)
+	if recRatios.Code != http.StatusOK {
+		t.Fatalf("expected 200 ratios, got %d body=%s", recRatios.Code, recRatios.Body.String())
+	}
+	var ratiosResp struct {
+		Buckets []struct {
+			Provider      string `json:"provider"`
+			BucketGroup   string `json:"bucket_group"`
+			FiveHToWeekly *struct {
+				SamplesSeen int    `json:"samples_seen"`
+				Source      string `json:"source"`
+			} `json:"five_h_to_weekly"`
+		} `json:"buckets"`
+	}
+	if err := json.Unmarshal(recRatios.Body.Bytes(), &ratiosResp); err != nil {
+		t.Fatal(err)
+	}
+	codexSamplesBefore := 0
+	for _, b := range ratiosResp.Buckets {
+		if b.Provider == "codex" && b.BucketGroup == "codex" && b.FiveHToWeekly != nil {
+			codexSamplesBefore = b.FiveHToWeekly.SamplesSeen
+		}
+	}
+	if codexSamplesBefore == 0 {
+		t.Fatalf("expected seeded codex ratio samples before reset, got %+v", ratiosResp.Buckets)
+	}
+
+	reqReset := httptest.NewRequest(http.MethodDelete, "/api/v1/ratios/codex/codex", nil)
+	recReset := httptest.NewRecorder()
+	handler.ServeHTTP(recReset, reqReset)
+	if recReset.Code != http.StatusOK {
+		t.Fatalf("expected 200 reset ratios, got %d body=%s", recReset.Code, recReset.Body.String())
+	}
+	var afterReset struct {
+		Buckets []struct {
+			Provider      string `json:"provider"`
+			BucketGroup   string `json:"bucket_group"`
+			FiveHToWeekly *struct {
+				SamplesSeen int    `json:"samples_seen"`
+				Source      string `json:"source"`
+			} `json:"five_h_to_weekly"`
+		} `json:"buckets"`
+	}
+	if err := json.Unmarshal(recReset.Body.Bytes(), &afterReset); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range afterReset.Buckets {
+		if b.Provider == "codex" && b.BucketGroup == "codex" && b.FiveHToWeekly != nil {
+			if b.FiveHToWeekly.SamplesSeen != 0 || b.FiveHToWeekly.Source != "prior" {
+				t.Fatalf("expected codex ratio reset to prior with 0 samples, got %+v", b.FiveHToWeekly)
+			}
+		}
+	}
+
+	// 4. Ingest remote agent CLI versions, verify per-host health & GET /api/v1/history/periods + utilization score.
+	verPayload := `{"events":[],"snapshots":[],"cli_versions":[{"provider":"codex","host_id":"t420","host_role":"agent","cli_binary":"codex","installed_version":"0.41.0"}]}`
+	reqVer := httptest.NewRequest(http.MethodPost, "/api/v1/ingest/events", bytes.NewBufferString(verPayload))
+	recVer := httptest.NewRecorder()
+	handler.ServeHTTP(recVer, reqVer)
+	if recVer.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 ingest cli_versions, got %d body=%s", recVer.Code, recVer.Body.String())
+	}
+
+	reqDash3 := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard?range=30d", nil)
+	recDash3 := httptest.NewRecorder()
+	handler.ServeHTTP(recDash3, reqDash3)
+	var dash3 struct {
+		Health []struct {
+			Provider      string               `json:"provider"`
+			HostVersions  []HostCLIVersionView `json:"host_versions"`
+			OutdatedHosts []string             `json:"outdated_hosts"`
+		} `json:"health"`
+		Utilization struct {
+			OverallScorePct float64 `json:"overall_score_pct"`
+			Grade           string  `json:"grade"`
+		} `json:"utilization"`
+	}
+	if err := json.Unmarshal(recDash3.Body.Bytes(), &dash3); err != nil {
+		t.Fatal(err)
+	}
+	if dash3.Utilization.OverallScorePct <= 0 || dash3.Utilization.Grade == "" {
+		t.Fatalf("expected non-zero utilization score in demo dashboard, got %+v", dash3.Utilization)
+	}
+	foundT420 := false
+	for _, h := range dash3.Health {
+		if h.Provider == "codex" {
+			for _, hv := range h.HostVersions {
+				if hv.HostID == "t420" && hv.UpdateAvailable {
+					foundT420 = true
+				}
+			}
+		}
+	}
+	if !foundT420 {
+		t.Fatalf("expected outdated remote host t420 in codex health.host_versions, got %+v", dash3.Health)
+	}
+
+	reqHist := httptest.NewRequest(http.MethodGet, "/api/v1/history/periods?provider=opencode", nil)
+	recHist := httptest.NewRecorder()
+	handler.ServeHTTP(recHist, reqHist)
+	if recHist.Code != http.StatusOK {
+		t.Fatalf("expected 200 history/periods, got %d body=%s", recHist.Code, recHist.Body.String())
+	}
+	var histResp struct {
+		Buckets []struct {
+			Provider      string           `json:"provider"`
+			WeeklyCycles  []map[string]any `json:"weekly_cycles"`
+			MonthlyCycles []map[string]any `json:"monthly_cycles"`
+		} `json:"buckets"`
+		Utilization map[string]any `json:"utilization"`
+	}
+	if err := json.Unmarshal(recHist.Body.Bytes(), &histResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(histResp.Buckets) != 1 || len(histResp.Buckets[0].WeeklyCycles) < 5 || len(histResp.Buckets[0].MonthlyCycles) < 3 {
+		t.Fatalf("expected seeded opencode weekly & monthly period history, got %+v", histResp.Buckets)
+	}
+}
+
+type fakeVersionRunner struct {
+	stdout string
+}
+
+func (f fakeVersionRunner) Run(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+	return []byte(f.stdout), nil, nil
+}
+
+func (f fakeVersionRunner) RunInteractive(_ context.Context, _ []byte, _ string, _ ...string) ([]byte, []byte, error) {
+	return []byte(f.stdout), nil, nil
+}
+
+func TestProviderProvenanceAndCheckVersionEndpoint(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "api-ver.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	cfg := config.DefaultConfig()
+	now := time.Now().UTC()
+	if err := SeedDemoData(s, cfg, now); err != nil {
+		t.Fatal(err)
+	}
+
+	npmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":"0.180.0"}`))
+	}))
+	defer npmSrv.Close()
+
+	srv := NewServer(cfg, s, nil, alerts.NewEngine(s, func() *config.Config { return cfg }, nil), metrics.NewExporter(), t.TempDir())
+	srv.versionChecker = &poller.VersionChecker{
+		Store:      s,
+		Runner:     fakeVersionRunner{stdout: "codex-cli 0.179.0\n"},
+		HTTPClient: npmSrv.Client(),
+		NPMBaseURL: npmSrv.URL,
+		HostID:     cfg.EffectiveHubHostID(),
+		HostRole:   "hub",
+	}
+	handler := srv.Handler()
+
+	// 1. Seeded dashboard exposes provenance fields, upgrade_commands, and version_source_url.
+	reqDash := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard?range=7d", nil)
+	recDash := httptest.NewRecorder()
+	handler.ServeHTTP(recDash, reqDash)
+	if recDash.Code != http.StatusOK {
+		t.Fatalf("expected 200 dashboard, got %d body=%s", recDash.Code, recDash.Body.String())
+	}
+	var dash struct {
+		Health []ProviderHealthView `json:"health"`
+	}
+	if err := json.Unmarshal(recDash.Body.Bytes(), &dash); err != nil {
+		t.Fatal(err)
+	}
+	foundCodexBind := false
+	for _, h := range dash.Health {
+		if h.Provider != "codex" {
+			continue
+		}
+		if h.VersionSourceURL != "https://registry.npmjs.org/@openai/codex/latest" {
+			t.Fatalf("unexpected codex version_source_url: %q", h.VersionSourceURL)
+		}
+		for _, hv := range h.HostVersions {
+			if hv.Environment == "docker-bind-mount" {
+				foundCodexBind = true
+				if hv.BinaryPath == "" || hv.ResolvedPath == "" || len(hv.UpgradeCommands) < 2 {
+					t.Fatalf("expected bind-mount provenance and upgrade_commands, got %+v", hv)
+				}
+			}
+		}
+	}
+	if !foundCodexBind {
+		t.Fatalf("expected seeded codex docker-bind-mount provenance in health: %+v", dash.Health)
+	}
+
+	// 2. Unknown provider returns 404.
+	req404 := httptest.NewRequest(http.MethodPost, "/api/v1/providers/nonexistent/check-version", nil)
+	rec404 := httptest.NewRecorder()
+	handler.ServeHTTP(rec404, req404)
+	if rec404.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown provider, got %d", rec404.Code)
+	}
+
+	// 3. Provider without CLIBinary returns 400.
+	cfg.Providers["nocli"] = config.ProviderConf{Enabled: true, DisplayName: "No CLI"}
+	req400 := httptest.NewRequest(http.MethodPost, "/api/v1/providers/nocli/check-version", nil)
+	rec400 := httptest.NewRecorder()
+	handler.ServeHTTP(rec400, req400)
+	if rec400.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for provider without CLIBinary, got %d body=%s", rec400.Code, rec400.Body.String())
+	}
+
+	// 4. Valid provider runs VersionChecker and returns refreshed ProviderHealthView.
+	reqOK := httptest.NewRequest(http.MethodPost, "/api/v1/providers/codex/check-version", nil)
+	recOK := httptest.NewRecorder()
+	handler.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 check-version for codex, got %d body=%s", recOK.Code, recOK.Body.String())
+	}
+	var verResp struct {
+		Health ProviderHealthView `json:"health"`
+	}
+	if err := json.Unmarshal(recOK.Body.Bytes(), &verResp); err != nil {
+		t.Fatal(err)
+	}
+	if verResp.Health.Provider != "codex" || verResp.Health.InstalledCLIVersion != "0.179.0" || verResp.Health.LatestCLIVersion != "0.180.0" || !verResp.Health.UpdateAvailable {
+		t.Fatalf("unexpected check-version health response: %+v", verResp.Health)
+	}
+}
+
+func TestProbabilisticAnalyticsEndpoints(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "api-prob.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	sidecarPayload := `{"schema_version":1,"engine":"polars+numpy+scipy","computed_at":"2026-12-29T12:00:00Z","compute_ms":88.5,"timezone":"UTC","lookback_days":90,"simulations":2000,"events_analyzed":100,"snapshots_analyzed":20,"burn_profiles":{},"forecasts":[{"provider":"codex","display_name":"Codex","bucket_group":"codex","window":"weekly","hit_100_probability":64.2}]}`
+	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/refresh" && r.Method == http.MethodPost {
+			_, _ = w.Write([]byte(sidecarPayload))
+			return
+		}
+		if r.URL.Path == "/insights" && r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(sidecarPayload))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer sidecar.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.AnalyticsURL = sidecar.URL
+	srv := NewServer(cfg, s, nil, alerts.NewEngine(s, func() *config.Config { return cfg }, nil), metrics.NewExporter(), t.TempDir())
+	handler := srv.Handler()
+
+	// 1. GET fetches from sidecar when cache is empty and persists into derived_insights.
+	reqGet := httptest.NewRequest(http.MethodGet, "/api/v1/analytics/probabilistic", nil)
+	recGet := httptest.NewRecorder()
+	handler.ServeHTTP(recGet, reqGet)
+	if recGet.Code != http.StatusOK {
+		t.Fatalf("expected 200 probabilistic GET, got %d body=%s", recGet.Code, recGet.Body.String())
+	}
+	var resp ProbabilisticAnalyticsResponse
+	if err := json.Unmarshal(recGet.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Available || !resp.SidecarConfigured || resp.Engine != "polars+numpy+scipy" || len(resp.Data) == 0 {
+		t.Fatalf("unexpected probabilistic GET response: %+v", resp)
+	}
+
+	// 2. POST /refresh triggers sidecar recompute and updates stored insight.
+	reqRef := httptest.NewRequest(http.MethodPost, "/api/v1/analytics/refresh", nil)
+	recRef := httptest.NewRecorder()
+	handler.ServeHTTP(recRef, reqRef)
+	if recRef.Code != http.StatusOK {
+		t.Fatalf("expected 200 probabilistic refresh, got %d body=%s", recRef.Code, recRef.Body.String())
+	}
+	ins, err := s.GetDerivedInsight(probabilisticInsightKey)
+	if err != nil || ins == nil || ins.Engine != "polars+numpy+scipy" {
+		t.Fatalf("expected derived_insights persisted, got %+v err=%v", ins, err)
+	}
+}
+
+func TestSpecialResetsEndpointsAndReclassification(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "api-sr.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	cfg := config.DefaultConfig()
+	now := time.Now().UTC()
+	if err := SeedDemoData(s, cfg, now); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer(cfg, s, nil, alerts.NewEngine(s, func() *config.Config { return cfg }, nil), metrics.NewExporter(), t.TempDir())
+	handler := srv.Handler()
+
+	// 1. GET /api/v1/resets/special returns seeded goodwill, user_credit, and early_unscheduled resets.
+	reqList := httptest.NewRequest(http.MethodGet, "/api/v1/resets/special", nil)
+	recList := httptest.NewRecorder()
+	handler.ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("expected 200 resets/special, got %d body=%s", recList.Code, recList.Body.String())
+	}
+	var listResp struct {
+		Resets  []store.SpecialResetEvent `json:"resets"`
+		Summary struct {
+			TotalCount            int     `json:"total_count"`
+			GoodwillCount         int     `json:"goodwill_count"`
+			UserCreditCount       int     `json:"user_credit_count"`
+			EarlyUnscheduledCount int     `json:"early_unscheduled_count"`
+			TotalFreedPct         float64 `json:"total_freed_pct"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(recList.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if listResp.Summary.TotalCount != 3 || listResp.Summary.GoodwillCount != 1 || listResp.Summary.UserCreditCount != 1 || listResp.Summary.EarlyUnscheduledCount != 1 {
+		t.Fatalf("unexpected special resets summary: %+v", listResp.Summary)
+	}
+
+	// Find the early_unscheduled reset to reclassify as goodwill.
+	var targetID int64
+	for _, r := range listResp.Resets {
+		if r.ResetKind == "early_unscheduled" {
+			targetID = r.ID
+		}
+	}
+	if targetID == 0 {
+		t.Fatalf("expected seeded early_unscheduled reset, got %+v", listResp.Resets)
+	}
+
+	// 2. Invalid kind returns 400.
+	reqBad := httptest.NewRequest(http.MethodPatch, "/api/v1/resets/special/"+itoaSimple(int(targetID)), bytes.NewBufferString(`{"reset_kind":"scheduled"}`))
+	recBad := httptest.NewRecorder()
+	handler.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid reset_kind, got %d", recBad.Code)
+	}
+
+	// 3. Valid PATCH reclassifies and marks confidence=manual.
+	reqPatch := httptest.NewRequest(http.MethodPatch, "/api/v1/resets/special/"+itoaSimple(int(targetID)), bytes.NewBufferString(`{"reset_kind":"goodwill","note":"confirmed holiday promo"}`))
+	recPatch := httptest.NewRecorder()
+	handler.ServeHTTP(recPatch, reqPatch)
+	if recPatch.Code != http.StatusOK {
+		t.Fatalf("expected 200 PATCH special reset, got %d body=%s", recPatch.Code, recPatch.Body.String())
+	}
+	var patchResp struct {
+		Reset   store.SpecialResetEvent `json:"reset"`
+		Summary struct {
+			GoodwillCount         int `json:"goodwill_count"`
+			EarlyUnscheduledCount int `json:"early_unscheduled_count"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(recPatch.Body.Bytes(), &patchResp); err != nil {
+		t.Fatal(err)
+	}
+	if patchResp.Reset.ResetKind != "goodwill" || patchResp.Reset.Confidence != "manual" || patchResp.Summary.GoodwillCount != 2 || patchResp.Summary.EarlyUnscheduledCount != 0 {
+		t.Fatalf("unexpected PATCH response: %+v", patchResp)
 	}
 }
