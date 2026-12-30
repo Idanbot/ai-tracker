@@ -1,45 +1,58 @@
 <script lang="ts">
 	import { AlertTriangle, CheckCircle2 } from '@lucide/svelte';
 	import type { Component } from 'svelte';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 
 	import { api } from '$lib/api';
-	import AlertsHealthTab from '$lib/components/AlertsHealthTab.svelte';
-	import BillingModal from '$lib/components/BillingModal.svelte';
-	import CalibrateModal from '$lib/components/CalibrateModal.svelte';
-	import DetailsModal from '$lib/components/DetailsModal.svelte';
 	import Header from '$lib/components/Header.svelte';
-	import ModelsTab from '$lib/components/ModelsTab.svelte';
 	import QuotaCard from '$lib/components/QuotaCard.svelte';
-	import SettingsTab from '$lib/components/SettingsTab.svelte';
 	import Card from '$lib/components/ui/card/Card.svelte';
+	import UtilizationScoreCard from '$lib/components/UtilizationScoreCard.svelte';
 	import WhatIfSimulator from '$lib/components/WhatIfSimulator.svelte';
 	import { countProviderLogIssues } from '$lib/selectors';
 	import { createThemeState, runViewTransition } from '$lib/theme.svelte';
 	import type {
 		ActivityLog,
 		AlertRecord,
+		BucketUtilization,
 		BucketView,
 		ConnectedClient,
 		DashboardPayload,
 		LogCounts,
+		PeriodHistoryPayload,
+		ProbabilisticAnalyticsResponse,
+		ProviderHealth,
 		RangeID,
 		RuntimeSettings,
+		SpecialResetEvent,
 		StaticChartsPayload,
 		SubscriptionPlan,
 		TabID,
 		TimeseriesPayload
 	} from '$lib/types';
 
+	type ModelsTabCmp = typeof import('$lib/components/ModelsTab.svelte').default;
+	type AlertsHealthTabCmp = typeof import('$lib/components/AlertsHealthTab.svelte').default;
+	type SettingsTabCmp = typeof import('$lib/components/SettingsTab.svelte').default;
+	type BillingModalCmp = typeof import('$lib/components/BillingModal.svelte').default;
+	type CalibrateModalCmp = typeof import('$lib/components/CalibrateModal.svelte').default;
+	type DetailsModalCmp = typeof import('$lib/components/DetailsModal.svelte').default;
+	type QuotaHistoryModalCmp = typeof import('$lib/components/QuotaHistoryModal.svelte').default;
+	type ProviderInfoModalCmp = typeof import('$lib/components/ProviderInfoModal.svelte').default;
+
 	type ChartsProps = {
 		data: TimeseriesPayload | null;
 		staticData: StaticChartsPayload | null;
+		probabilistic?: ProbabilisticAnalyticsResponse | null;
+		probRefreshing?: boolean;
+		nowMs?: number;
 		loading: boolean;
 		staticLoading: boolean;
 		models: DashboardPayload['models'];
 		roi: DashboardPayload['roi'];
 		buckets: DashboardPayload['buckets'];
 		rangeDays: RangeID;
+		onRefreshProbabilistic?: () => void;
 	};
 
 	const themeState = createThemeState();
@@ -49,9 +62,21 @@
 	let dashboard = $state<DashboardPayload | null>(null);
 	let timeseries = $state<TimeseriesPayload | null>(null);
 	let staticCharts = $state<StaticChartsPayload | null>(null);
+	let probabilistic = $state<ProbabilisticAnalyticsResponse | null>(null);
+	let probRefreshing = $state<boolean>(false);
 	let tsLoading = $state<boolean>(false);
 	let staticLoading = $state<boolean>(false);
 	let ChartsComponent = $state<Component<ChartsProps> | null>(null);
+	let ModelsTabComponent = $state<ModelsTabCmp | null>(null);
+	let AlertsHealthTabComponent = $state<AlertsHealthTabCmp | null>(null);
+	let SettingsTabComponent = $state<SettingsTabCmp | null>(null);
+	let BillingModalComponent = $state<BillingModalCmp | null>(null);
+	let CalibrateModalComponent = $state<CalibrateModalCmp | null>(null);
+	let DetailsModalComponent = $state<DetailsModalCmp | null>(null);
+	let QuotaHistoryModalComponent = $state<QuotaHistoryModalCmp | null>(null);
+	let ProviderInfoModalComponent = $state<ProviderInfoModalCmp | null>(null);
+	let chartsHostEl = $state<HTMLDivElement | null>(null);
+	let chartsStarted = false;
 	let settings = $state<RuntimeSettings | null>(null);
 	let loading = $state<boolean>(true);
 	let syncing = $state<boolean>(false);
@@ -97,6 +122,22 @@
 	let logLevelFilter = $state<string>('all');
 	let logProviderFilter = $state<string>('all');
 	let logStatusFilter = $state<string>('all');
+
+	let historyDialog = $state<HTMLDialogElement | null>(null);
+	let historyData = $state<PeriodHistoryPayload | null>(null);
+	let historyLoading = $state<boolean>(false);
+	let historyBucketKey = $state<string>('all');
+	let historyPeriodMode = $state<'weekly' | 'monthly'>('weekly');
+
+	let providerInfoDialog = $state<HTMLDialogElement | null>(null);
+	let selectedHealthProvider = $state<string>('');
+	let checkingVersionProvider = $state<string>('');
+
+	const selectedProviderHealth = $derived<ProviderHealth | null>(
+		selectedHealthProvider
+			? (dashboard?.health.find((h) => h.provider === selectedHealthProvider) ?? null)
+			: null
+	);
 
 	function flash(msg: string, isError = false) {
 		if (isError) {
@@ -166,12 +207,35 @@
 		}
 	}
 
+	async function loadProbabilisticAnalytics() {
+		try {
+			probabilistic = await api.probabilisticAnalytics();
+		} catch {
+			// Sidecar is optional; keep existing snapshot if any.
+		}
+	}
+
+	async function refreshProbabilisticAnalytics() {
+		probRefreshing = true;
+		try {
+			probabilistic = await api.refreshProbabilisticAnalytics();
+			flash('Recomputed Polars 7×24 burn profile & Monte Carlo forecasts.');
+		} catch (e) {
+			flash(
+				`Polars analytics refresh failed: ${e instanceof Error ? e.message : String(e)}`,
+				true
+			);
+		} finally {
+			probRefreshing = false;
+		}
+	}
+
 	async function loadStaticCharts() {
 		const reqId = ++staticReqId;
 		staticLoading = true;
 		try {
 			await ensureChartsComponent();
-			const res = await api.staticCharts();
+			const [res] = await Promise.all([api.staticCharts(), loadProbabilisticAnalytics()]);
 			if (reqId !== staticReqId) return;
 			staticCharts = res;
 		} catch {
@@ -186,9 +250,18 @@
 			if (rs.providers[key].poll_interval_minutes === undefined) {
 				rs.providers[key].poll_interval_minutes = 0;
 			}
+			if (rs.providers[key].five_hour_share_pct === undefined) {
+				rs.providers[key].five_hour_share_pct = 0;
+			}
+			if (rs.providers[key].weekly_share_pct === undefined) {
+				rs.providers[key].weekly_share_pct = 0;
+			}
 		}
 		if (rs.alerts.morning_brief && !Array.isArray(rs.alerts.morning_brief.providers)) {
 			rs.alerts.morning_brief.providers = [];
+		}
+		if (rs.alerts.enable_special_reset_alerts === undefined) {
+			rs.alerts.enable_special_reset_alerts = true;
 		}
 		return rs;
 	}
@@ -214,8 +287,23 @@
 		runViewTransition(() => {
 			activeTab = tab;
 		});
-		if (tab === 'settings' && !settings) {
-			void loadSettings();
+		if (tab === 'models' && !ModelsTabComponent) {
+			void import('$lib/components/ModelsTab.svelte').then((m) => {
+				ModelsTabComponent = m.default;
+			});
+		}
+		if (tab === 'alerts' && !AlertsHealthTabComponent) {
+			void import('$lib/components/AlertsHealthTab.svelte').then((m) => {
+				AlertsHealthTabComponent = m.default;
+			});
+		}
+		if (tab === 'settings') {
+			if (!SettingsTabComponent) {
+				void import('$lib/components/SettingsTab.svelte').then((m) => {
+					SettingsTabComponent = m.default;
+				});
+			}
+			if (!settings) void loadSettings();
 		}
 		if (tab === 'overview' || tab === 'models') {
 			if (!timeseries && !tsLoading) void loadTimeseries(rangeDays);
@@ -233,6 +321,80 @@
 
 	function healthFor(provider: string) {
 		return dashboard?.health.find((h) => h.provider === provider) ?? null;
+	}
+
+	function utilizationFor(provider: string, bucketGroup: string): BucketUtilization | null {
+		return (
+			dashboard?.utilization?.by_bucket.find(
+				(u) => u.provider === provider && u.bucket_group === bucketGroup
+			) ?? null
+		);
+	}
+
+	async function loadPeriodHistory() {
+		historyLoading = true;
+		try {
+			historyData = await api.periodHistory({ limit: 24 });
+		} catch (e) {
+			flash(`Failed to load period history: ${e instanceof Error ? e.message : String(e)}`, true);
+		} finally {
+			historyLoading = false;
+		}
+	}
+
+	async function openHistoryModal(
+		provider?: string,
+		bucketGroup?: string,
+		mode?: 'weekly' | 'monthly'
+	) {
+		if (provider === '__special__') {
+			historyBucketKey = '__special__';
+		} else if (provider && bucketGroup) {
+			historyBucketKey = `${provider}|${bucketGroup}`;
+		} else if (provider) {
+			historyBucketKey = provider;
+		} else {
+			historyBucketKey = 'all';
+		}
+		if (mode) {
+			historyPeriodMode = mode;
+		}
+		if (!QuotaHistoryModalComponent) {
+			QuotaHistoryModalComponent = (await import('$lib/components/QuotaHistoryModal.svelte'))
+				.default;
+			await tick();
+		}
+		historyDialog?.showModal();
+		void loadPeriodHistory();
+	}
+
+	function recentSpecialResetFor(provider: string, bucketGroup: string): SpecialResetEvent | null {
+		const cutoff = nowMs - 7 * 86400_000;
+		return (
+			(dashboard?.special_resets ?? []).find(
+				(sr) =>
+					sr.provider === provider &&
+					sr.bucket_group === bucketGroup &&
+					Date.parse(sr.ts) >= cutoff
+			) ?? null
+		);
+	}
+
+	async function reclassifySpecialReset(
+		id: number,
+		kind: 'goodwill' | 'user_credit' | 'early_unscheduled',
+		note = ''
+	) {
+		try {
+			await api.updateSpecialReset(id, kind, note);
+			flash(`Updated reset #${id} classification to ${kind.replace('_', ' ')}.`);
+			await Promise.all([loadPeriodHistory(), loadDashboard(rangeDays)]);
+		} catch (e) {
+			flash(
+				`Failed to reclassify reset: ${e instanceof Error ? e.message : String(e)}`,
+				true
+			);
+		}
 	}
 
 	function clientsFor(provider: string): ConnectedClient[] {
@@ -254,6 +416,33 @@
 			if (Number.isFinite(ageMs) && ageMs > 2 * 3600_000) return 'stale';
 		}
 		return 'live';
+	}
+
+	async function openProviderInfoModal(providerOrHealth: string | ProviderHealth) {
+		selectedHealthProvider =
+			typeof providerOrHealth === 'string' ? providerOrHealth : providerOrHealth.provider;
+		if (!ProviderInfoModalComponent) {
+			ProviderInfoModalComponent = (await import('$lib/components/ProviderInfoModal.svelte'))
+				.default;
+			await tick();
+		}
+		providerInfoDialog?.showModal();
+	}
+
+	async function checkProviderVersion(provider: string) {
+		checkingVersionProvider = provider;
+		try {
+			await api.checkProviderVersion(provider);
+			flash(`Checked CLI version for ${provider}.`);
+			await loadDashboard(rangeDays);
+		} catch (e) {
+			flash(
+				`CLI version check failed for ${provider}: ${e instanceof Error ? e.message : String(e)}`,
+				true
+			);
+		} finally {
+			checkingVersionProvider = '';
+		}
 	}
 
 	async function triggerPoll(provider: string) {
@@ -282,12 +471,16 @@
 		}
 	}
 
-	function openCalibrate(b: BucketView) {
+	async function openCalibrate(b: BucketView) {
 		calProvider = b.provider;
 		calBucket = b.bucket_group;
 		cal5h = String(Math.round(b.estimated_5h_pct));
 		calWeekly = String(Math.round(b.estimated_weekly_pct));
 		calMonthly = String(Math.round(b.used_monthly_pct));
+		if (!CalibrateModalComponent) {
+			CalibrateModalComponent = (await import('$lib/components/CalibrateModal.svelte')).default;
+			await tick();
+		}
 		calDialog?.showModal();
 	}
 
@@ -495,29 +688,47 @@
 		}
 	}
 
-	function openLogsModal(provider = 'all', level = 'all') {
+	async function ensureDetailsModal() {
+		if (!DetailsModalComponent) {
+			DetailsModalComponent = (await import('$lib/components/DetailsModal.svelte')).default;
+			await tick();
+		}
+	}
+
+	async function openLogsModal(provider = 'all', level = 'all') {
 		detailsMode = 'list';
 		selectedLog = null;
 		selectedAlert = null;
 		logProviderFilter = provider;
 		logLevelFilter = level;
 		logStatusFilter = 'all';
+		await ensureDetailsModal();
 		detailsDialog?.showModal();
 		void loadModalLogs();
 	}
 
-	function openLogDetails(entry: ActivityLog) {
+	async function openLogDetails(entry: ActivityLog) {
 		detailsMode = 'log';
 		selectedLog = entry;
 		selectedAlert = null;
+		await ensureDetailsModal();
 		detailsDialog?.showModal();
 	}
 
-	function openAlertDetails(entry: AlertRecord) {
+	async function openAlertDetails(entry: AlertRecord) {
 		detailsMode = 'alert';
 		selectedAlert = entry;
 		selectedLog = null;
+		await ensureDetailsModal();
 		detailsDialog?.showModal();
+	}
+
+	async function openBillingModal() {
+		if (!BillingModalComponent) {
+			BillingModalComponent = (await import('$lib/components/BillingModal.svelte')).default;
+			await tick();
+		}
+		billingDialog?.showModal();
 	}
 
 	async function sendTestAlert() {
@@ -602,28 +813,47 @@
 		}
 	}
 
+	function startChartsIfNeeded() {
+		if (chartsStarted) return;
+		chartsStarted = true;
+		void (async () => {
+			await ensureChartsComponent();
+			await Promise.all([loadTimeseries(rangeDays), loadStaticCharts()]);
+		})();
+	}
+
 	onMount(() => {
 		const cleanupTheme = themeState.init();
 		void loadDashboard(rangeDays);
-		// Load LayerChart + static panels on first scroll/interaction or after initial paint settles
-		// so initial hydration and mobile/desktop TBT stay near zero.
-		let startedCharts = false;
-		const startCharts = () => {
-			if (startedCharts) return;
-			startedCharts = true;
+		// Load LayerChart + static panels when the charts container nears the viewport
+		// or on first user interaction so offscreen mobile charts never inflate initial TBT.
+		let observer: IntersectionObserver | null = null;
+		const cleanupTriggers = () => {
 			window.removeEventListener('scroll', onInteract);
 			window.removeEventListener('pointerdown', onInteract);
 			window.removeEventListener('keydown', onInteract);
-			void (async () => {
-				await ensureChartsComponent();
-				await Promise.all([loadTimeseries(rangeDays), loadStaticCharts()]);
-			})();
+			observer?.disconnect();
+			observer = null;
 		};
-		const onInteract = () => startCharts();
+		const onInteract = () => {
+			cleanupTriggers();
+			startChartsIfNeeded();
+		};
 		window.addEventListener('scroll', onInteract, { passive: true, once: true });
 		window.addEventListener('pointerdown', onInteract, { passive: true, once: true });
 		window.addEventListener('keydown', onInteract, { once: true });
-		const chartTimer = window.setTimeout(() => startCharts(), 2600);
+		if (typeof IntersectionObserver !== 'undefined' && chartsHostEl) {
+			observer = new IntersectionObserver(
+				(entries) => {
+					if (entries.some((e) => e.isIntersecting)) {
+						cleanupTriggers();
+						startChartsIfNeeded();
+					}
+				},
+				{ rootMargin: '0px', threshold: 0.1 }
+			);
+			observer.observe(chartsHostEl);
+		}
 		const tick = window.setInterval(() => {
 			nowMs = Date.now();
 		}, 1000);
@@ -632,12 +862,9 @@
 		}, 60_000);
 		return () => {
 			cleanupTheme();
-			window.removeEventListener('scroll', onInteract);
-			window.removeEventListener('pointerdown', onInteract);
-			window.removeEventListener('keydown', onInteract);
+			cleanupTriggers();
 			dashAbort?.abort();
 			tsAbort?.abort();
-			window.clearTimeout(chartTimer);
 			window.clearInterval(tick);
 			window.clearInterval(poll);
 		};
@@ -660,9 +887,10 @@
 		onSelectRange={selectRange}
 		onRefresh={() => void refreshAll()}
 		onCycleTheme={() => themeState.cycle()}
+		onOpenHistory={() => openHistoryModal()}
 	/>
 
-	<main id="main-content" tabindex="-1" class="mx-auto min-h-[70vh] max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+	<main id="main-content" tabindex="-1" class="mx-auto min-h-[70vh] max-w-[90rem] space-y-4 px-4 py-4 sm:px-6">
 		{#if statusNotice}
 			<div
 				role="status"
@@ -684,31 +912,53 @@
 		{/if}
 
 		{#if activeTab === 'overview'}
-			<section aria-labelledby="quotas-heading" class="space-y-4">
-				<div>
-					<h2 id="quotas-heading" class="text-lg font-semibold text-foreground">
+			<section aria-labelledby="quotas-heading" class="space-y-3">
+				<div class="flex flex-wrap items-baseline justify-between gap-2">
+					<h2 id="quotas-heading" class="text-base font-semibold text-foreground">
 						Live Quotas &amp; Reset Timers
 					</h2>
-					<p class="min-h-[1.25rem] text-sm text-muted-foreground">
-						Official hourly snapshots with jittered polling, forward token estimates, and external drift separation.
-						{#if dashboard}
+					{#if dashboard}
+						<span class="text-xs text-muted-foreground">
 							Active hours:
 							<span class="tabular-nums font-medium text-foreground">
 								{String(dashboard.active_hours.start_hour).padStart(2, '0')}:00–{dashboard.active_hours.end_hour === 24 ? '00:00' : `${String(dashboard.active_hours.end_hour).padStart(2, '0')}:00`}
 							</span>
-							({dashboard.timezone}).
-						{/if}
-					</p>
+							({dashboard.timezone})
+						</span>
+					{/if}
 				</div>
 
+				{#if dashboard?.utilization && dashboard.utilization.by_provider.length > 0}
+					<UtilizationScoreCard
+						report={dashboard.utilization}
+						onOpenHistory={(prov, bucket) => openHistoryModal(prov, bucket)}
+						onOpenSpecialResets={() => openHistoryModal('__special__')}
+					/>
+				{/if}
+
 				{#if loading}
+					<Card class="px-3.5 py-2.5 sm:px-4">
+						<div class="flex items-center justify-between gap-3">
+							<div class="flex items-center gap-3">
+								<div class="loading-shimmer h-12 w-12 rounded-full"></div>
+								<div class="space-y-1.5">
+									<div class="loading-shimmer h-4 w-36 rounded"></div>
+									<div class="loading-shimmer h-3 w-48 rounded"></div>
+								</div>
+							</div>
+							<div class="hidden gap-2 sm:flex">
+								<div class="loading-shimmer h-10 w-32 rounded-lg"></div>
+								<div class="loading-shimmer h-10 w-32 rounded-lg"></div>
+							</div>
+						</div>
+					</Card>
 					<div class="grid gap-4 md:grid-cols-2">
 						{#each [1, 2, 3, 4] as idx (idx)}
-							<Card class="min-h-[20.5rem] p-5">
+							<Card class="min-h-[19rem] p-4">
 								<div class="loading-shimmer h-5 w-40 rounded"></div>
+								<div class="loading-shimmer mt-5 h-3 w-full rounded"></div>
 								<div class="loading-shimmer mt-6 h-3 w-full rounded"></div>
-								<div class="loading-shimmer mt-8 h-3 w-full rounded"></div>
-								<div class="loading-shimmer mt-10 h-14 w-full rounded-lg"></div>
+								<div class="loading-shimmer mt-8 h-12 w-full rounded-lg"></div>
 							</Card>
 						{/each}
 					</div>
@@ -724,6 +974,8 @@
 							<QuotaCard
 								bucket={b}
 								health={healthFor(b.provider)}
+								utilization={utilizationFor(b.provider, b.bucket_group)}
+								recentSpecialReset={recentSpecialResetFor(b.provider, b.bucket_group)}
 								clients={clientsFor(b.provider)}
 								liveState={providerLiveState(b.provider)}
 								logErrors={providerLogIssues(b.provider).errors}
@@ -731,6 +983,9 @@
 								{nowMs}
 								polling={pollingProvider === b.provider}
 								onCalibrate={openCalibrate}
+								onOpenHistory={(bk) => openHistoryModal(bk.provider, bk.bucket_group)}
+								onOpenSpecialResets={() => openHistoryModal('__special__')}
+								onOpenProviderInfo={(p) => openProviderInfoModal(p)}
 								onPoll={(p) => void triggerPoll(p)}
 								onRetryAuth={(p) => void retryAuth(p)}
 								onOpenLogs={openLogsModal}
@@ -744,75 +999,111 @@
 				<WhatIfSimulator models={dashboard?.models ?? []} buckets={dashboard?.buckets ?? []} />
 			</section>
 
-			<div>
+			<div bind:this={chartsHostEl}>
 				{#if ChartsComponent}
 					<ChartsComponent
 						data={timeseries}
 						staticData={staticCharts}
+						{probabilistic}
+						{probRefreshing}
+						{nowMs}
 						loading={tsLoading}
 						{staticLoading}
 						models={dashboard?.models ?? []}
 						roi={dashboard?.roi ?? []}
 						buckets={dashboard?.buckets ?? []}
 						{rangeDays}
+						onRefreshProbabilistic={() => void refreshProbabilisticAnalytics()}
 					/>
 				{:else}
-					<Card class="flex min-h-[16rem] items-center justify-center gap-2.5 p-6 text-sm text-muted-foreground">
-						<span class="buffer-ring" aria-hidden="true"></span>
-						Loading interactive charts…
+					<Card class="flex min-h-[14rem] flex-col items-center justify-center gap-2.5 p-6 text-sm text-muted-foreground">
+						<div class="flex items-center gap-2">
+							<span class="buffer-ring" aria-hidden="true"></span>
+							<span>Interactive charts &amp; Monte Carlo forecasts ready</span>
+						</div>
+						<button
+							type="button"
+							onclick={startChartsIfNeeded}
+							class="cursor-pointer rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+						>
+							Load interactive charts
+						</button>
 					</Card>
 				{/if}
 			</div>
 		{/if}
 
 		{#if activeTab === 'models'}
-			<ModelsTab
-				{rangeDays}
-				models={dashboard?.models ?? []}
-				roi={dashboard?.roi ?? []}
-				accountHistory={dashboard?.account_history ?? []}
-				billingSummary={dashboard?.billing_summary}
-				staticData={staticCharts}
-				onManageBilling={() => billingDialog?.showModal()}
-			/>
+			{#if ModelsTabComponent}
+				<ModelsTabComponent
+					{rangeDays}
+					models={dashboard?.models ?? []}
+					roi={dashboard?.roi ?? []}
+					accountHistory={dashboard?.account_history ?? []}
+					billingSummary={dashboard?.billing_summary}
+					staticData={staticCharts}
+					onManageBilling={() => void openBillingModal()}
+				/>
+			{:else}
+				<Card class="flex min-h-[12rem] items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
+					<span class="buffer-ring !h-4 !w-4" aria-hidden="true"></span>
+					Loading ROI &amp; model metrics…
+				</Card>
+			{/if}
 		{/if}
 
 		{#if activeTab === 'alerts'}
-			<AlertsHealthTab
-				health={dashboard?.health ?? []}
-				logs={dashboard?.logs ?? []}
-				alerts={dashboard?.alerts ?? []}
-				logCounts={dashboard?.log_counts}
-				{busyLogAction}
-				{nowMs}
-				onSendTestAlert={() => void sendTestAlert()}
-				onSendMorningBrief={() => void sendMorningBrief()}
-				onRetryAuth={(p) => void retryAuth(p)}
-				onPoll={(p) => void triggerPoll(p)}
-				onOpenAllLogs={() => openLogsModal('all', 'all')}
-				onOpenLog={openLogDetails}
-				onOpenAlert={openAlertDetails}
-				onAcknowledgeLog={(lg) => void acknowledgeLog(lg)}
-				onAcknowledgeAllLogs={() => void acknowledgeAllLogs()}
-				onClearWarningsErrors={() => void clearWarningsErrors()}
-			/>
+			{#if AlertsHealthTabComponent}
+				<AlertsHealthTabComponent
+					health={dashboard?.health ?? []}
+					logs={dashboard?.logs ?? []}
+					alerts={dashboard?.alerts ?? []}
+					logCounts={dashboard?.log_counts}
+					{busyLogAction}
+					{nowMs}
+					onSendTestAlert={() => void sendTestAlert()}
+					onSendMorningBrief={() => void sendMorningBrief()}
+					onRetryAuth={(p) => void retryAuth(p)}
+					onPoll={(p) => void triggerPoll(p)}
+					onOpenProviderInfo={(h) => void openProviderInfoModal(h)}
+					onOpenAllLogs={() => void openLogsModal('all', 'all')}
+					onOpenLog={(lg) => void openLogDetails(lg)}
+					onOpenAlert={(al) => void openAlertDetails(al)}
+					onAcknowledgeLog={(lg) => void acknowledgeLog(lg)}
+					onAcknowledgeAllLogs={() => void acknowledgeAllLogs()}
+					onClearWarningsErrors={() => void clearWarningsErrors()}
+				/>
+			{:else}
+				<Card class="flex min-h-[12rem] items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
+					<span class="buffer-ring !h-4 !w-4" aria-hidden="true"></span>
+					Loading provider health &amp; logs…
+				</Card>
+			{/if}
 		{/if}
 
 		{#if activeTab === 'settings'}
-			<SettingsTab
-				bind:settings
-				unpricedModels={dashboard?.unpriced_observed_models ?? []}
-				saving={savingSettings}
-				onSave={saveSettings}
-				onSendMorningBrief={() => void sendMorningBrief()}
-				onAddPricingRow={addPricingRow}
-				onRemovePricingRow={removePricingRow}
-				bind:newPriceProvider
-				bind:newPriceModel
-				bind:newPriceIn
-				bind:newPriceCached
-				bind:newPriceOut
-			/>
+			{#if SettingsTabComponent}
+				<SettingsTabComponent
+					bind:settings
+					unpricedModels={dashboard?.unpriced_observed_models ?? []}
+					saving={savingSettings}
+					onSave={saveSettings}
+					onSendMorningBrief={() => void sendMorningBrief()}
+					onAddPricingRow={addPricingRow}
+					onRemovePricingRow={removePricingRow}
+					onRatiosMutated={() => void Promise.all([loadDashboard(rangeDays), loadStaticCharts()])}
+					bind:newPriceProvider
+					bind:newPriceModel
+					bind:newPriceIn
+					bind:newPriceCached
+					bind:newPriceOut
+				/>
+			{:else}
+				<Card class="flex min-h-[12rem] items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
+					<span class="buffer-ring !h-4 !w-4" aria-hidden="true"></span>
+					Loading settings…
+				</Card>
+			{/if}
 		{/if}
 	</main>
 
@@ -828,42 +1119,75 @@
 	</footer>
 </div>
 
-<BillingModal
-	bind:dialog={billingDialog}
-	plans={dashboard?.billing_plans ?? []}
-	summary={dashboard?.billing_summary}
-	onCreate={createBillingPlan}
-	onUpdate={updateBillingPlan}
-	onTogglePresent={toggleBillingPresent}
-	onDelete={deleteBillingPlan}
-/>
+{#if BillingModalComponent}
+	<BillingModalComponent
+		bind:dialog={billingDialog}
+		plans={dashboard?.billing_plans ?? []}
+		summary={dashboard?.billing_summary}
+		onCreate={createBillingPlan}
+		onUpdate={updateBillingPlan}
+		onTogglePresent={toggleBillingPresent}
+		onDelete={deleteBillingPlan}
+	/>
+{/if}
 
-<CalibrateModal
-	bind:dialog={calDialog}
-	provider={calProvider}
-	bucket={calBucket}
-	bind:val5h={cal5h}
-	bind:valWeekly={calWeekly}
-	bind:valMonthly={calMonthly}
-	submitting={calSubmitting}
-	onSubmit={submitCalibration}
-/>
+{#if CalibrateModalComponent}
+	<CalibrateModalComponent
+		bind:dialog={calDialog}
+		provider={calProvider}
+		bucket={calBucket}
+		bind:val5h={cal5h}
+		bind:valWeekly={calWeekly}
+		bind:valMonthly={calMonthly}
+		submitting={calSubmitting}
+		onSubmit={submitCalibration}
+	/>
+{/if}
 
-<DetailsModal
-	bind:dialog={detailsDialog}
-	mode={detailsMode}
-	{selectedLog}
-	{selectedAlert}
-	{modalLogs}
-	loading={modalLogsLoading}
-	{busyLogAction}
-	bind:levelFilter={logLevelFilter}
-	bind:providerFilter={logProviderFilter}
-	bind:statusFilter={logStatusFilter}
-	onReload={() => void loadModalLogs()}
-	onViewAll={() => openLogsModal('all', 'all')}
-	onAcknowledgeLog={(lg) => void acknowledgeLog(lg)}
-	onDeleteLog={(lg) => void deleteLog(lg)}
-	onAcknowledgeFiltered={() => void acknowledgeFilteredLogs()}
-	onClearFiltered={() => void clearFilteredLogs()}
-/>
+{#if DetailsModalComponent}
+	<DetailsModalComponent
+		bind:dialog={detailsDialog}
+		mode={detailsMode}
+		{selectedLog}
+		{selectedAlert}
+		{modalLogs}
+		loading={modalLogsLoading}
+		{busyLogAction}
+		bind:levelFilter={logLevelFilter}
+		bind:providerFilter={logProviderFilter}
+		bind:statusFilter={logStatusFilter}
+		onReload={() => void loadModalLogs()}
+		onViewAll={() => void openLogsModal('all', 'all')}
+		onAcknowledgeLog={(lg) => void acknowledgeLog(lg)}
+		onDeleteLog={(lg) => void deleteLog(lg)}
+		onAcknowledgeFiltered={() => void acknowledgeFilteredLogs()}
+		onClearFiltered={() => void clearFilteredLogs()}
+	/>
+{/if}
+
+{#if QuotaHistoryModalComponent}
+	<QuotaHistoryModalComponent
+		bind:dialog={historyDialog}
+		data={historyData}
+		loading={historyLoading}
+		bind:selectedBucketKey={historyBucketKey}
+		bind:periodMode={historyPeriodMode}
+		onReload={() => void loadPeriodHistory()}
+		onReclassifySpecialReset={reclassifySpecialReset}
+	/>
+{/if}
+
+{#if ProviderInfoModalComponent}
+	<ProviderInfoModalComponent
+		bind:dialog={providerInfoDialog}
+		health={selectedProviderHealth}
+		clients={dashboard?.connected_clients ?? []}
+		hubHostId={dashboard?.hub_host_id}
+		{nowMs}
+		checkingVersion={checkingVersionProvider !== '' && checkingVersionProvider === selectedHealthProvider}
+		polling={pollingProvider !== '' && pollingProvider === selectedHealthProvider}
+		onCheckVersion={(p) => void checkProviderVersion(p)}
+		onPoll={(p) => void triggerPoll(p)}
+		onRetryAuth={(p) => void retryAuth(p)}
+	/>
+{/if}

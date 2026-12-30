@@ -68,6 +68,7 @@
 	let sortKey = $state<ModelSortKey>('api_equiv_usd');
 	let sortDir = $state<SortDir>('desc');
 	let showAllModels = $state<boolean>(false);
+	let subView = $state<'roi_models' | 'insights' | 'history' | 'all'>('roi_models');
 
 	const providerOptions = $derived(uniqueProviders(models));
 	const modelOptions = $derived(uniqueModels(models, providerFilter));
@@ -136,23 +137,82 @@
 	}
 </script>
 
-<section aria-labelledby="roi-heading" class="space-y-4">
-	<div class="flex flex-wrap items-center justify-between gap-3">
-		<div>
-			<h2 id="roi-heading" class="text-lg font-semibold text-foreground">
-				Subscription ROI, Total Spent &amp; Real Cost
+<section aria-labelledby="roi-heading" class="space-y-3">
+	<div class="flex flex-wrap items-center justify-between gap-2.5">
+		<div class="flex flex-wrap items-center gap-2.5">
+			<h2 id="roi-heading" class="text-base font-semibold text-foreground">
+				ROI, Models &amp; Value
 			</h2>
-			<p class="text-sm text-muted-foreground">
-				Billing-backed comparison of what you actually paid vs API-equivalent value unlocked.
-			</p>
+			<div
+				class="flex flex-wrap items-center gap-0.5 rounded-full border border-border bg-surface p-0.5"
+				role="tablist"
+				aria-label="ROI and Models view"
+			>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={subView === 'roi_models'}
+					onclick={() => (subView = 'roi_models')}
+					class={`cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+						subView === 'roi_models'
+							? 'bg-primary text-primary-foreground'
+							: 'text-muted-foreground hover:text-foreground'
+					}`}
+				>
+					ROI &amp; Models
+				</button>
+				{#if insights}
+					<button
+						type="button"
+						role="tab"
+						aria-selected={subView === 'insights'}
+						onclick={() => (subView = 'insights')}
+						class={`cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+							subView === 'insights'
+								? 'bg-primary text-primary-foreground'
+								: 'text-muted-foreground hover:text-foreground'
+						}`}
+					>
+						Achievements
+					</button>
+				{/if}
+				{#if accountHistory.length > 0}
+					<button
+						type="button"
+						role="tab"
+						aria-selected={subView === 'history'}
+						onclick={() => (subView = 'history')}
+						class={`cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+							subView === 'history'
+								? 'bg-primary text-primary-foreground'
+								: 'text-muted-foreground hover:text-foreground'
+						}`}
+					>
+						Account History
+					</button>
+				{/if}
+				<button
+					type="button"
+					role="tab"
+					aria-selected={subView === 'all'}
+					onclick={() => (subView = 'all')}
+					class={`cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+						subView === 'all'
+							? 'bg-primary text-primary-foreground'
+							: 'text-muted-foreground hover:text-foreground'
+					}`}
+				>
+					All
+				</button>
+			</div>
 		</div>
 		<div class="flex flex-wrap items-center gap-2">
 			<Button variant="outline" size="sm" onclick={onManageBilling}>
 				<CreditCard class="h-3.5 w-3.5" aria-hidden="true" />
-				Manage Plans &amp; History
+				Plans &amp; Billing
 			</Button>
 			<div
-				class="flex items-center gap-0.5 rounded-full border border-border bg-surface p-1"
+				class="flex items-center gap-0.5 rounded-full border border-border bg-surface p-0.5"
 				role="group"
 				aria-label="Effective cost calculation mode"
 			>
@@ -160,31 +220,32 @@
 					type="button"
 					aria-pressed={costMode === 'adjusted'}
 					onclick={() => (costMode = 'adjusted')}
-					class={`min-h-7 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors ${
+					class={`min-h-6 cursor-pointer rounded-full px-2.5 text-[11px] font-medium transition-colors ${
 						costMode === 'adjusted'
 							? 'bg-primary text-primary-foreground'
 							: 'text-muted-foreground hover:text-foreground'
 					}`}
 				>
-					Quota-Adjusted $/1M
+					Quota-Adj $/1M
 				</button>
 				<button
 					type="button"
 					aria-pressed={costMode === 'raw'}
 					onclick={() => (costMode = 'raw')}
-					class={`min-h-7 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors ${
+					class={`min-h-6 cursor-pointer rounded-full px-2.5 text-[11px] font-medium transition-colors ${
 						costMode === 'raw'
 							? 'bg-primary text-primary-foreground'
 							: 'text-muted-foreground hover:text-foreground'
 					}`}
 				>
-					Raw Tracked $/1M
+					Raw $/1M
 				</button>
 			</div>
 		</div>
 	</div>
 
-	<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+	{#if subView === 'roi_models' || subView === 'all'}
+	<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
 		<Card class="p-4">
 			<div class="text-xs text-muted-foreground">Active Monthly Run-Rate</div>
 			<div class="mt-1 text-2xl font-semibold tabular-nums text-foreground">
@@ -288,8 +349,9 @@
 			</p>
 		</div>
 	{/if}
+	{/if}
 
-	{#if insights}
+	{#if insights && (subView === 'insights' || subView === 'all')}
 		<div class="space-y-3 pt-2">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<div>
@@ -389,7 +451,7 @@
 		</div>
 	{/if}
 
-	{#if accountHistory.length > 0}
+	{#if accountHistory.length > 0 && (subView === 'history' || subView === 'all')}
 		<div class="space-y-3 pt-2">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<div>
@@ -495,6 +557,7 @@
 	{/if}
 </section>
 
+{#if subView === 'roi_models' || subView === 'all'}
 <section aria-labelledby="models-table-heading" class="space-y-3">
 	<div class="flex flex-wrap items-end justify-between gap-3">
 		<div>
@@ -712,3 +775,4 @@
 		{/if}
 	</Card>
 </section>
+{/if}

@@ -1,13 +1,15 @@
 <script lang="ts">
-	import { Plus, RefreshCw, Send, Trash2 } from '@lucide/svelte';
+	import { Plus, RefreshCw, RotateCcw, Send, Trash2 } from '@lucide/svelte';
 	import { api } from '$lib/api';
+	import Badge from '$lib/components/ui/badge/Badge.svelte';
 	import Button from '$lib/components/ui/button/Button.svelte';
 	import Card from '$lib/components/ui/card/Card.svelte';
 	import Input from '$lib/components/ui/input/Input.svelte';
 	import Label from '$lib/components/ui/label/Label.svelte';
 	import Select from '$lib/components/ui/select/Select.svelte';
 	import Switch from '$lib/components/ui/switch/Switch.svelte';
-	import type { MorningBriefPreview, RuntimeSettings, UnpricedModel } from '$lib/types';
+	import { formatRange } from '$lib/format';
+	import type { MorningBriefPreview, RatiosPayload, RuntimeSettings, UnpricedModel } from '$lib/types';
 
 	interface Props {
 		settings: RuntimeSettings | null;
@@ -17,6 +19,7 @@
 		onSendMorningBrief: () => void;
 		onAddPricingRow: (provider?: string, model?: string) => void;
 		onRemovePricingRow: (idx: number) => void;
+		onRatiosMutated?: () => void;
 		newPriceProvider: string;
 		newPriceModel: string;
 		newPriceIn: string;
@@ -32,6 +35,7 @@
 		onSendMorningBrief,
 		onAddPricingRow,
 		onRemovePricingRow,
+		onRatiosMutated,
 		newPriceProvider = $bindable('opencode'),
 		newPriceModel = $bindable(''),
 		newPriceIn = $bindable('0.5'),
@@ -42,6 +46,43 @@
 	let briefPreview = $state<MorningBriefPreview | null>(null);
 	let briefPreviewLoading = $state(false);
 	let briefPreviewError = $state('');
+	let ratiosData = $state<RatiosPayload | null>(null);
+	let ratiosLoading = $state(false);
+	let ratiosError = $state('');
+	let resettingBucket = $state('');
+	let settingsSection = $state<'general' | 'alerts' | 'providers' | 'pricing' | 'ratios'>('general');
+
+	async function loadRatios() {
+		ratiosLoading = true;
+		ratiosError = '';
+		try {
+			ratiosData = await api.ratios();
+		} catch (e) {
+			ratiosError = e instanceof Error ? e.message : String(e);
+		} finally {
+			ratiosLoading = false;
+		}
+	}
+
+	async function resetRatioForBucket(provider: string, bucket: string) {
+		const key = `${provider}|${bucket}`;
+		resettingBucket = key;
+		ratiosError = '';
+		try {
+			ratiosData = await api.resetBucketRatios(provider, bucket);
+			onRatiosMutated?.();
+		} catch (e) {
+			ratiosError = e instanceof Error ? e.message : String(e);
+		} finally {
+			resettingBucket = '';
+		}
+	}
+
+	$effect(() => {
+		if (settings && !ratiosData && !ratiosLoading) {
+			void loadRatios();
+		}
+	});
 
 	async function refreshBriefPreview() {
 		if (!settings?.alerts?.morning_brief) return;
@@ -93,6 +134,7 @@
 				weekly_underuse_min_remaining_pct: 25,
 				weekly_target_remaining_pct: 5,
 				enable_weekly_monthly_reset_alerts: false,
+				enable_special_reset_alerts: true,
 				enable_5h_reset_alerts: false,
 				enable_start_clock_nudge: false,
 				enable_cli_update_alerts: true,
@@ -116,6 +158,7 @@
 				weekly_underuse_min_remaining_pct: 20,
 				weekly_target_remaining_pct: 5,
 				enable_weekly_monthly_reset_alerts: true,
+				enable_special_reset_alerts: true,
 				enable_5h_reset_alerts: true,
 				enable_start_clock_nudge: true,
 				enable_cli_update_alerts: true,
@@ -166,11 +209,97 @@
 	}
 </script>
 
-<section aria-labelledby="settings-heading" class="space-y-4">
-	<h2 id="settings-heading" class="text-lg font-semibold text-foreground">Hub Settings</h2>
+<section aria-labelledby="settings-heading" class="space-y-3">
 	{#if settings}
-		<form class="space-y-6" onsubmit={onSave}>
-			<Card class="space-y-4 p-5">
+		<form class="space-y-4" onsubmit={onSave}>
+			<div class="flex flex-wrap items-center justify-between gap-2.5">
+				<div class="flex flex-wrap items-center gap-2.5">
+					<h2 id="settings-heading" class="text-base font-semibold text-foreground">Settings</h2>
+					<div
+						class="flex flex-wrap items-center gap-0.5 rounded-full border border-border bg-surface p-0.5"
+						role="tablist"
+						aria-label="Settings sections"
+					>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={settingsSection === 'general'}
+							onclick={() => (settingsSection = 'general')}
+							class={`cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+								settingsSection === 'general'
+									? 'bg-primary text-primary-foreground'
+									: 'text-muted-foreground hover:text-foreground'
+							}`}
+						>
+							Schedule &amp; Poll
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={settingsSection === 'alerts'}
+							onclick={() => (settingsSection = 'alerts')}
+							class={`cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+								settingsSection === 'alerts'
+									? 'bg-primary text-primary-foreground'
+									: 'text-muted-foreground hover:text-foreground'
+							}`}
+						>
+							Alerts &amp; Brief
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={settingsSection === 'providers'}
+							onclick={() => (settingsSection = 'providers')}
+							class={`cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+								settingsSection === 'providers'
+									? 'bg-primary text-primary-foreground'
+									: 'text-muted-foreground hover:text-foreground'
+							}`}
+						>
+							Providers
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={settingsSection === 'pricing'}
+							onclick={() => (settingsSection = 'pricing')}
+							class={`cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+								settingsSection === 'pricing'
+									? 'bg-primary text-primary-foreground'
+									: 'text-muted-foreground hover:text-foreground'
+							}`}
+						>
+							Model Pricing
+							{#if unpricedModels.length > 0}
+								<span class="ml-1 text-[10px] opacity-85">({unpricedModels.length})</span>
+							{/if}
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={settingsSection === 'ratios'}
+							onclick={() => (settingsSection = 'ratios')}
+							class={`cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+								settingsSection === 'ratios'
+									? 'bg-primary text-primary-foreground'
+									: 'text-muted-foreground hover:text-foreground'
+							}`}
+						>
+							Learned Ratios
+						</button>
+					</div>
+				</div>
+
+				{#if settingsSection !== 'ratios'}
+					<Button type="submit" size="sm" disabled={saving}>
+						{saving ? 'Saving…' : 'Save Settings'}
+					</Button>
+				{/if}
+			</div>
+
+			{#if settingsSection === 'general'}
+			<Card class="space-y-4 p-4">
 				<h3 class="text-sm font-semibold text-foreground">Schedule, Poll Rates, Timezone &amp; Jitter</h3>
 				<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
 					<div>
@@ -226,8 +355,10 @@
 					Poll intervals accept 5–1440 minutes (with random jitter to avoid synchronized hits). Changes reschedule immediately on save.
 				</p>
 			</Card>
+			{/if}
 
-			<Card class="space-y-4 p-5">
+			{#if settingsSection === 'alerts'}
+			<Card class="space-y-4 p-4">
 				<div class="flex flex-wrap items-center justify-between gap-2">
 					<h3 class="text-sm font-semibold text-foreground">Alert Thresholds &amp; Planner Goals</h3>
 					<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Alert presets">
@@ -286,10 +417,14 @@
 						<Input id="set-batch-sec" type="number" min="0" max="600" bind:value={settings.alerts.batch_window_seconds} class="mt-1" />
 					</div>
 				</div>
-				<div class="grid gap-3 pt-2 sm:grid-cols-2 lg:grid-cols-5">
+				<div class="grid gap-3 pt-2 sm:grid-cols-2 lg:grid-cols-3">
 					<div class="flex items-center gap-2.5">
 						<Switch id="tog-wm" bind:checked={settings.alerts.enable_weekly_monthly_reset_alerts} label="Weekly and monthly reset alerts" />
 						<Label for="tog-wm">Weekly/monthly resets</Label>
+					</div>
+					<div class="flex items-center gap-2.5">
+						<Switch id="tog-special-reset" bind:checked={settings.alerts.enable_special_reset_alerts} label="Sudden goodwill and consumed credit reset alerts" />
+						<Label for="tog-special-reset">Goodwill &amp; credit resets</Label>
 					</div>
 					<div class="flex items-center gap-2.5">
 						<Switch id="tog-5h" bind:checked={settings.alerts.enable_5h_reset_alerts} label="5-hour reset alerts" />
@@ -434,8 +569,10 @@
 					{/if}
 				</div>
 			</Card>
+			{/if}
 
-			<Card class="space-y-4 p-5">
+			{#if settingsSection === 'providers'}
+			<Card class="space-y-4 p-4">
 				<h3 class="text-sm font-semibold text-foreground">Providers, Monthly Plans &amp; Poll Overrides</h3>
 				<div class="grid gap-4 md:grid-cols-2">
 					{#each Object.keys(settings.providers) as key (key)}
@@ -444,7 +581,7 @@
 								<span class="font-medium capitalize text-foreground">{settings.providers[key].display_name || key}</span>
 								<Switch id={`prov-en-${key}`} bind:checked={settings.providers[key].enabled} label={`Enable ${key} provider`} />
 							</div>
-							<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+							<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
 								<div>
 									<Label for={`prov-price-${key}`}>Monthly ($)</Label>
 									<Input id={`prov-price-${key}`} type="number" min="0" step="0.01" bind:value={settings.providers[key].monthly_price_usd} class="mt-1" />
@@ -471,6 +608,30 @@
 									</Select>
 								</div>
 								<div>
+									<Label for={`prov-5h-share-${key}`}>5h → Wk prior (%)</Label>
+									<Input
+										id={`prov-5h-share-${key}`}
+										type="number"
+										min="0"
+										max="100"
+										step="0.5"
+										bind:value={settings.providers[key].five_hour_share_pct}
+										class="mt-1"
+									/>
+								</div>
+								<div>
+									<Label for={`prov-wk-share-${key}`}>Wk → Mo prior (%)</Label>
+									<Input
+										id={`prov-wk-share-${key}`}
+										type="number"
+										min="0"
+										max="100"
+										step="1"
+										bind:value={settings.providers[key].weekly_share_pct}
+										class="mt-1"
+									/>
+								</div>
+								<div class="sm:col-span-2">
 									<Label for={`prov-alerts-${key}`}>Alerts</Label>
 									<Select
 										id={`prov-alerts-${key}`}
@@ -489,8 +650,10 @@
 					{/each}
 				</div>
 			</Card>
+			{/if}
 
-			<Card class="space-y-4 p-5">
+			{#if settingsSection === 'pricing'}
+			<Card class="space-y-4 p-4">
 				<div>
 					<h3 class="text-sm font-semibold text-foreground">Model API List Pricing ($ per 1M tokens)</h3>
 					<p class="mt-1 text-xs text-muted-foreground">
@@ -583,13 +746,120 @@
 					</div>
 				</div>
 			</Card>
+			{/if}
+		</form>
 
-			<div class="flex justify-end">
-				<Button type="submit" disabled={saving}>
-					{saving ? 'Saving...' : 'Save Settings'}
+		{#if settingsSection === 'ratios'}
+		<Card class="space-y-4 p-4">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div>
+					<h3 class="text-sm font-semibold text-foreground">Learned Window Ratios &amp; Model Weights</h3>
+					<p class="mt-0.5 text-xs text-muted-foreground">
+						Empirical low / mid / high conversion bands (5h : weekly : monthly). Reset a bucket if you upgrade or change subscription tiers.
+					</p>
+				</div>
+				<Button variant="outline" size="sm" onclick={() => void loadRatios()} disabled={ratiosLoading}>
+					<RefreshCw class="h-3.5 w-3.5 {ratiosLoading ? 'animate-spin' : ''}" aria-hidden="true" />
+					Refresh
 				</Button>
 			</div>
-		</form>
+
+			{#if ratiosError}
+				<p class="text-xs text-danger-fg">{ratiosError}</p>
+			{:else if ratiosData && ratiosData.buckets.length > 0}
+				<div class="grid gap-3 md:grid-cols-2">
+					{#each ratiosData.buckets as rb (`${rb.provider}:${rb.bucket_group}`)}
+						<div class="space-y-2 rounded-xl border border-border bg-surface p-3.5 text-xs tabular-nums">
+							<div class="flex items-center justify-between gap-2">
+								<div>
+									<span class="font-semibold text-foreground">{rb.display_name}</span>
+									<span class="ml-1 text-muted-foreground">({rb.bucket_group})</span>
+								</div>
+								<Button
+									variant="outline"
+									size="sm"
+									disabled={resettingBucket === `${rb.provider}|${rb.bucket_group}`}
+									onclick={() => void resetRatioForBucket(rb.provider, rb.bucket_group)}
+								>
+									<RotateCcw class="h-3 w-3" aria-hidden="true" />
+									Reset learned
+								</Button>
+							</div>
+							{#if rb.five_h_to_weekly}
+								<div class="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+									<span class="text-muted-foreground">
+										1 full 5h → <strong class="text-foreground">{rb.five_h_to_weekly.mid_pct.toFixed(1)}% wk</strong>
+										({formatRange(rb.five_h_to_weekly.low_pct, rb.five_h_to_weekly.high_pct, 1, '%')})
+										· 1 wk ≈ {formatRange(rb.five_h_to_weekly.inverse_low, rb.five_h_to_weekly.inverse_high, 1, '×')} 5h
+									</span>
+									<Badge variant={rb.five_h_to_weekly.source === 'learned' ? 'success' : 'outline'}>
+										{rb.five_h_to_weekly.source} · {rb.five_h_to_weekly.samples_seen}s
+									</Badge>
+								</div>
+							{/if}
+							{#if rb.weekly_to_monthly}
+								<div class="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+									<span class="text-muted-foreground">
+										1 full wk → <strong class="text-foreground">{rb.weekly_to_monthly.mid_pct.toFixed(1)}% mo</strong>
+										({formatRange(rb.weekly_to_monthly.low_pct, rb.weekly_to_monthly.high_pct, 1, '%')})
+									</span>
+									<Badge variant={rb.weekly_to_monthly.source === 'learned' ? 'success' : 'outline'}>
+										{rb.weekly_to_monthly.source} · {rb.weekly_to_monthly.samples_seen}s
+									</Badge>
+								</div>
+							{/if}
+							{#if rb.five_h_to_monthly}
+								<div class="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+									<span class="text-muted-foreground">
+										1 full 5h → <strong class="text-foreground">{rb.five_h_to_monthly.mid_pct.toFixed(1)}% mo</strong>
+										({formatRange(rb.five_h_to_monthly.low_pct, rb.five_h_to_monthly.high_pct, 1, '%')})
+									</span>
+									<Badge variant="outline">{rb.five_h_to_monthly.source}</Badge>
+								</div>
+							{/if}
+							{#if rb.triangle_warning}
+								<p class="text-[11px] text-warning-fg">
+									Direct 5h→mo diverges {rb.triangle_divergence_pct?.toFixed(0)}% from implied 5h→wk→mo ({rb.implied_5h_to_monthly?.toFixed(1)}%).
+								</p>
+							{/if}
+						</div>
+					{/each}
+				</div>
+			{:else if !ratiosLoading}
+				<p class="text-xs text-muted-foreground">No authoritative quota buckets yet.</p>
+			{/if}
+
+			{#if ratiosData && ratiosData.model_weights.length > 0}
+				<div class="overflow-x-auto pt-1">
+					<table class="w-full text-left text-xs tabular-nums">
+						<caption class="sr-only">Learned model quota weights per 1M weighted tokens.</caption>
+						<thead class="border-b border-border bg-surface text-muted-foreground">
+							<tr>
+								<th scope="col" class="px-3 py-2 font-medium">Provider</th>
+								<th scope="col" class="px-3 py-2 font-medium">Model</th>
+								<th scope="col" class="px-3 py-2 font-medium">Effort</th>
+								<th scope="col" class="px-3 py-2 text-right font-medium">5h % / 1M wt</th>
+								<th scope="col" class="px-3 py-2 text-right font-medium">Wk % / 1M wt</th>
+								<th scope="col" class="px-3 py-2 text-right font-medium">Samples</th>
+							</tr>
+						</thead>
+						<tbody class="divide-y divide-border">
+							{#each ratiosData.model_weights as mw (`${mw.provider}:${mw.model}:${mw.effort}`)}
+								<tr class="hover-row">
+									<td class="px-3 py-1.5 capitalize text-muted-foreground">{mw.provider}</td>
+									<td class="px-3 py-1.5 font-medium text-foreground">{mw.model}</td>
+									<td class="px-3 py-1.5 text-muted-foreground">{mw.effort}</td>
+									<td class="px-3 py-1.5 text-right text-foreground">{mw.pct_5h_per_1m_weighted.toFixed(1)}%</td>
+									<td class="px-3 py-1.5 text-right text-foreground">{mw.pct_weekly_per_1m_weighted.toFixed(2)}%</td>
+									<td class="px-3 py-1.5 text-right text-muted-foreground">{mw.samples_seen} ({Math.round(mw.confidence * 100)}%)</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			{/if}
+		</Card>
+		{/if}
 	{:else}
 		<Card class="flex items-center gap-2 p-6 text-sm text-muted-foreground">
 			<span class="buffer-ring" aria-hidden="true"></span>
