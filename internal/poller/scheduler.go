@@ -160,10 +160,18 @@ func (sc *Scheduler) PollOnce(ctx context.Context, provider string, manual bool)
 
 	snaps, pollErr := p.Poll(ctx)
 	if pollErr != nil {
+		prevErr := health.LastError
 		health.LastError = pollErr.Error()
 		level := "error"
 		summary := fmt.Sprintf("Quota poll failed for %s", provider)
+		skipLog := false
 		switch {
+		case errors.Is(pollErr, ErrCLINotInstalled):
+			health.AuthOK = true
+			health.CircuitOpen = false
+			level = "info"
+			summary = fmt.Sprintf("CLI poller unavailable for %s (passive mode)", provider)
+			skipLog = !manual && prevErr == health.LastError
 		case errors.Is(pollErr, ErrAuthRequired):
 			health.AuthOK = false
 			health.CircuitOpen = true
@@ -174,15 +182,17 @@ func (sc *Scheduler) PollOnce(ctx context.Context, provider string, manual bool)
 			summary = fmt.Sprintf("CLI output schema drift detected for %s", provider)
 		}
 		_ = sc.store.UpsertProviderHealth(health)
-		_ = sc.store.InsertActivityLog(store.ActivityLog{
-			TS:       now,
-			Level:    level,
-			Provider: provider,
-			Source:   "poller",
-			Summary:  summary,
-			Details:  pollErr.Error(),
-		})
-		if sc.onEvent != nil {
+		if !skipLog {
+			_ = sc.store.InsertActivityLog(store.ActivityLog{
+				TS:       now,
+				Level:    level,
+				Provider: provider,
+				Source:   "poller",
+				Summary:  summary,
+				Details:  pollErr.Error(),
+			})
+		}
+		if sc.onEvent != nil && !errors.Is(pollErr, ErrCLINotInstalled) {
 			sc.onEvent(provider, analytics.ReconciliationResult{}, health)
 		}
 		return nil, pollErr

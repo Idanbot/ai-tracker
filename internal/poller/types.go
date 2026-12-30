@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -20,6 +21,10 @@ var ErrAuthRequired = errors.New("provider authentication required")
 
 // ErrSchemaDrift signals that an official CLI returned unexpected/malformed JSON.
 var ErrSchemaDrift = errors.New("provider output schema drift detected")
+
+// ErrCLINotInstalled signals that an optional provider CLI binary is not present on this host.
+// The scheduler treats this as passive/manual-calibration mode rather than a recurring hard error.
+var ErrCLINotInstalled = errors.New("provider CLI binary not installed")
 
 // Poller fetches quota snapshots for a single provider.
 type Poller interface {
@@ -169,6 +174,10 @@ func looksLikeAuthError(stdout, stderr []byte, err error) bool {
 		}
 	}
 	return false
+}
+
+func isNotFoundErr(err error) bool {
+	return errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist)
 }
 
 // ReadCloser helper to avoid unused import issues in callers.

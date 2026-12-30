@@ -47,6 +47,9 @@ func (p *CodexPoller) Poll(ctx context.Context) ([]store.QuotaSnapshot, error) {
 	defer cancel()
 	stdout, stderr, err := runner.RunInteractive(pctx, []byte(reqPayload), bin, "app-server")
 	if err != nil {
+		if isNotFoundErr(err) {
+			return nil, fmt.Errorf("%w: %q not found on hub (running in passive mode — install/mount CLI, push via OTLP/agent, or calibrate manually)", ErrCLINotInstalled, bin)
+		}
 		if looksLikeAuthError(stdout, stderr, err) {
 			return nil, fmt.Errorf("%w: %s", ErrAuthRequired, strings.TrimSpace(string(stderr)))
 		}

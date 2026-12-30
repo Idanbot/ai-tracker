@@ -57,6 +57,9 @@ func (p *AgyPoller) Poll(ctx context.Context) ([]store.QuotaSnapshot, error) {
 	defer cancel()
 	stdout, stderr, err := runner.Run(pctx, bin, "usage", "--json")
 	if err != nil {
+		if isNotFoundErr(err) {
+			return nil, fmt.Errorf("%w: %q not found on hub (running in passive mode — bind-mount/install CLI, push via hooks/agent, or calibrate manually)", ErrCLINotInstalled, bin)
+		}
 		if looksLikeAuthError(stdout, stderr, err) {
 			return nil, fmt.Errorf("%w: %s", ErrAuthRequired, strings.TrimSpace(string(stderr)))
 		}

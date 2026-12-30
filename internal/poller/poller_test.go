@@ -5,11 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Idanbot/ai-tracker/internal/analytics"
 	"github.com/Idanbot/ai-tracker/internal/config"
 	"github.com/Idanbot/ai-tracker/internal/store"
 )
@@ -542,5 +544,63 @@ func TestBuildUpgradeCommandsAndVersionSourceURL(t *testing.T) {
 	}
 	if rows[0].RawOutput != "codex-cli 0.179.0" || rows[0].InstalledVersion != "0.179.0" || rows[0].UpdateHint == "" {
 		t.Fatalf("unexpected stored host_cli_versions provenance: %+v", rows[0])
+	}
+}
+
+func TestPollOnceMissingCLIGracefulPassiveMode(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "passive.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	cfg := config.DefaultConfig()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	missingErr := &exec.Error{Name: "codex", Err: exec.ErrNotFound}
+
+	var onEventCalls int
+	sc := NewScheduler(
+		s,
+		func() *config.Config { return cfg },
+		[]Poller{
+			&CodexPoller{Binary: "codex", Runner: &fakeRunner{err: missingErr}, Clock: fixedClock{now}},
+			&AgyPoller{Binary: "agy", Runner: &fakeRunner{err: &exec.Error{Name: "agy", Err: exec.ErrNotFound}}, Clock: fixedClock{now}},
+		},
+		fixedClock{now},
+		func(int) int { return 0 },
+		func(_ string, _ analytics.ReconciliationResult, _ store.ProviderHealth) {
+			onEventCalls++
+		},
+	)
+
+	// First scheduled poll records an info log (not error), leaves auth OK & circuit closed.
+	if _, err := sc.PollOnce(context.Background(), "codex", false); !errors.Is(err, ErrCLINotInstalled) {
+		t.Fatalf("expected ErrCLINotInstalled for missing codex binary, got %v", err)
+	}
+	if _, err := sc.PollOnce(context.Background(), "antigravity", false); !errors.Is(err, ErrCLINotInstalled) {
+		t.Fatalf("expected ErrCLINotInstalled for missing agy binary, got %v", err)
+	}
+	if onEventCalls != 0 {
+		t.Fatalf("expected no alert event callback for missing CLI passive mode, got %d", onEventCalls)
+	}
+
+	h, err := s.GetProviderHealth("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !h.AuthOK || h.CircuitOpen {
+		t.Fatalf("expected AuthOK=true and CircuitOpen=false in passive mode, got %+v", h)
+	}
+
+	// Second scheduled poll deduplicates the info log so CLI-less servers never spam activity_logs.
+	if _, err := sc.PollOnce(context.Background(), "codex", false); !errors.Is(err, ErrCLINotInstalled) {
+		t.Fatalf("expected ErrCLINotInstalled on repeat poll, got %v", err)
+	}
+	logs, err := s.ListActivityLogs(20, "all", "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 1 || logs[0].Level != "info" {
+		t.Fatalf("expected exactly 1 deduplicated info log for codex, got %+v", logs)
 	}
 }
