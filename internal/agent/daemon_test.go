@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Idanbot/ai-tracker/internal/ingest"
+	"github.com/Idanbot/ai-tracker/internal/store"
 )
 
 func TestQueueOfflineBufferingAndFlush(t *testing.T) {
@@ -128,5 +129,54 @@ func TestDaemonScansArchivedCodexAndGeminiChats(t *testing.T) {
 	flushed2, err := d.ScanAndFlush(context.Background())
 	if err != nil || flushed2 != 0 {
 		t.Fatalf("expected 0 flushed on unchanged re-scan, got %d err=%v", flushed2, err)
+	}
+}
+
+func TestDaemonReportsHostCLIVersionsWithThrottle(t *testing.T) {
+	dir := t.TempDir()
+	q, err := OpenQueue(filepath.Join(dir, "queue.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+
+	var received []ingest.BatchResult
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b ingest.BatchResult
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		received = append(received, b)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	probeCalls := 0
+	d := NewDaemon(Config{
+		HubURL:            srv.URL,
+		HostID:            "t420",
+		ReportCLIVersions: true,
+		VersionProbe: func(_ context.Context, hostID string) []store.HostCLIVersion {
+			probeCalls++
+			return []store.HostCLIVersion{{
+				Provider:         "codex",
+				HostID:           hostID,
+				HostRole:         "agent",
+				CLIBinary:        "codex",
+				InstalledVersion: "0.42.0",
+			}}
+		},
+	}, q)
+
+	flushed, err := d.ScanAndFlush(context.Background())
+	if err != nil || flushed != 1 || len(received) != 1 || len(received[0].CLIVersions) != 1 {
+		t.Fatalf("expected 1 cli version batch flushed, got flushed=%d err=%v received=%+v", flushed, err, received)
+	}
+	if received[0].CLIVersions[0].HostID != "t420" || received[0].CLIVersions[0].InstalledVersion != "0.42.0" {
+		t.Fatalf("unexpected reported cli version: %+v", received[0].CLIVersions[0])
+	}
+
+	// Second call within 6h must throttle CLI probe and enqueue nothing.
+	flushed2, err := d.ScanAndFlush(context.Background())
+	if err != nil || flushed2 != 0 || probeCalls != 1 {
+		t.Fatalf("expected throttled second probe, got flushed=%d probeCalls=%d err=%v", flushed2, probeCalls, err)
 	}
 }

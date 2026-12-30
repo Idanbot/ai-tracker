@@ -9,13 +9,14 @@ import (
 	"github.com/Idanbot/ai-tracker/internal/store"
 )
 
-// BatchResult bundles parsed usage events and optional quota snapshots from any parser.
+// BatchResult bundles parsed usage events, optional quota snapshots, and optional host CLI versions.
 type BatchResult struct {
-	Events      []store.UsageEvent    `json:"events"`
-	Snapshots   []store.QuotaSnapshot `json:"snapshots"`
-	SchemaDrift bool                  `json:"schema_drift,omitempty"`
-	DriftDetail string                `json:"drift_detail,omitempty"`
-	NewCursor   string                `json:"new_cursor,omitempty"`
+	Events      []store.UsageEvent     `json:"events"`
+	Snapshots   []store.QuotaSnapshot  `json:"snapshots"`
+	CLIVersions []store.HostCLIVersion `json:"cli_versions,omitempty"`
+	SchemaDrift bool                   `json:"schema_drift,omitempty"`
+	DriftDetail string                 `json:"drift_detail,omitempty"`
+	NewCursor   string                 `json:"new_cursor,omitempty"`
 }
 
 func stableID(parts ...string) string {

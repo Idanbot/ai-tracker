@@ -68,7 +68,7 @@ func (q *Queue) Close() error {
 
 // Enqueue adds a batch to the offline queue.
 func (q *Queue) Enqueue(batch ingest.BatchResult) error {
-	if len(batch.Events) == 0 && len(batch.Snapshots) == 0 {
+	if len(batch.Events) == 0 && len(batch.Snapshots) == 0 && len(batch.CLIVersions) == 0 {
 		return nil
 	}
 	raw, err := json.Marshal(batch)

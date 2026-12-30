@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,6 +165,42 @@ func TestVersionCheckerDetectsUpdate(t *testing.T) {
 	}
 	if alerted != "codex:2.1.0->2.4.0" {
 		t.Fatalf("expected update alert, got %q", alerted)
+	}
+
+	// Verify per-machine tracking across hub + remote agent host.
+	_ = s.UpsertHostCLIVersion(store.HostCLIVersion{
+		Provider:         "codex",
+		HostID:           "t420",
+		HostRole:         "agent",
+		CLIBinary:        "codex",
+		InstalledVersion: "2.0.5",
+		UpdateHint:       "npm i -g @openai/codex@latest",
+		ReportedAt:       time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC),
+	})
+	var hostAlerts []string
+	vc2 := &VersionChecker{
+		Store:      s,
+		Runner:     &fakeRunner{stdout: []byte("codex-cli 2.4.0\n")},
+		HTTPClient: srv.Client(),
+		Clock:      fixedClock{time.Date(2026, 12, 20, 13, 0, 0, 0, time.UTC)},
+		NPMBaseURL: srv.URL,
+		HostID:     "homelab",
+		HostRole:   "hub",
+		OnHostUpdate: func(provider, hostID, hostRole, installed, latest, updateHint string) {
+			hostAlerts = append(hostAlerts, hostID+"("+hostRole+"):"+installed+"->"+latest)
+		},
+	}
+	if err := vc2.CheckProvider(context.Background(), "codex", config.ProviderConf{
+		Enabled: true, CLIBinary: "codex", NPMPackage: "@openai/codex",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(hostAlerts) != 1 || hostAlerts[0] != "t420(agent):2.0.5->2.4.0" {
+		t.Fatalf("expected only outdated remote host t420 alerted, got %+v", hostAlerts)
+	}
+	hAfter, _ := s.GetProviderHealth("codex")
+	if !hAfter.UpdateAvailable || hAfter.CheckedHostID != "homelab" {
+		t.Fatalf("expected UpdateAvailable=true (from remote host) and CheckedHostID=homelab, got %+v", hAfter)
 	}
 }
 
@@ -415,5 +452,93 @@ func TestTickPreservesPostResetPollAndIgnoresIdle5h(t *testing.T) {
 	wantIdle := now.Add(60 * time.Minute)
 	if !dues["opencode"].Equal(wantIdle) {
 		t.Fatalf("expected idle opencode 5h reset ignored (due %v), got %v", wantIdle, dues["opencode"])
+	}
+}
+
+func TestBuildUpgradeCommandsAndVersionSourceURL(t *testing.T) {
+	codexPC := config.ProviderConf{
+		Enabled:    true,
+		CLIBinary:  "codex",
+		NPMPackage: "@openai/codex",
+	}
+	if got := VersionSourceURL(codexPC); got != "https://registry.npmjs.org/@openai/codex/latest" {
+		t.Fatalf("unexpected npm VersionSourceURL: %q", got)
+	}
+	agyPC := config.ProviderConf{
+		Enabled:     true,
+		CLIBinary:   "agy",
+		ReleasesURL: "https://example.invalid/releases.json",
+	}
+	if got := VersionSourceURL(agyPC); got != "https://example.invalid/releases.json" {
+		t.Fatalf("unexpected releases VersionSourceURL: %q", got)
+	}
+
+	// docker-bind-mount with mise path produces mise upgrade + docker compose force-recreate
+	bindCmds := BuildUpgradeCommands(
+		"codex", "homelab-hub", "hub", "docker-bind-mount",
+		"/usr/local/bin/codex", "/home/dev/.local/share/mise/installs/codex/0.179.0/bin/codex", codexPC,
+	)
+	if len(bindCmds) != 2 {
+		t.Fatalf("expected 2 commands for docker-bind-mount, got %+v", bindCmds)
+	}
+	if bindCmds[0].Command != "mise upgrade codex" || !strings.Contains(bindCmds[0].Note, "docker-compose.override.yml") {
+		t.Fatalf("unexpected first bind-mount command: %+v", bindCmds[0])
+	}
+	if !strings.Contains(bindCmds[1].Command, "--env-file .env") || !strings.Contains(bindCmds[1].Command, "--force-recreate hub") {
+		t.Fatalf("expected --env-file .env and --force-recreate hub command, got %+v", bindCmds[1])
+	}
+
+	// docker-image produces build --no-cache with --env-file .env
+	imgCmds := BuildUpgradeCommands("codex", "homelab-hub", "hub", "docker-image", "/usr/local/bin/codex", "/usr/local/bin/codex", codexPC)
+	if len(imgCmds) != 1 || !strings.Contains(imgCmds[0].Command, "--env-file .env") || !strings.Contains(imgCmds[0].Command, "build --no-cache hub") {
+		t.Fatalf("unexpected docker-image commands: %+v", imgCmds)
+	}
+
+	// host-mise produces mise upgrade + mise use -g
+	miseCmds := BuildUpgradeCommands("codex", "t420", "agent", "host-mise", "/home/dev/.local/share/mise/shims/codex", "/home/dev/.local/share/mise/installs/codex/0.180.0/bin/codex", codexPC)
+	if len(miseCmds) != 2 || miseCmds[0].Command != "mise upgrade codex" || miseCmds[1].Command != "mise use -g codex@latest" {
+		t.Fatalf("unexpected host-mise commands: %+v", miseCmds)
+	}
+
+	// host-npm produces npm i -g
+	npmCmds := BuildUpgradeCommands("codex", "t14", "agent", "host-npm", "/usr/bin/codex", "/usr/lib/node_modules/@openai/codex/bin/codex", codexPC)
+	if len(npmCmds) != 1 || npmCmds[0].Command != "npm i -g @openai/codex@latest" {
+		t.Fatalf("unexpected host-npm commands: %+v", npmCmds)
+	}
+
+	// mountinfo escape decoding
+	if got := unescapeMountInfoField(`/home/my\040user/codex`); got != "/home/my user/codex" {
+		t.Fatalf("unexpected unescaped mountinfo field: %q", got)
+	}
+
+	// Verify CheckProvider stores RawOutput on host_cli_versions
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":"0.180.0"}`))
+	}))
+	defer srv.Close()
+	s, err := store.Open(filepath.Join(t.TempDir(), "prov.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	vc := &VersionChecker{
+		Store:      s,
+		Runner:     &fakeRunner{stdout: []byte("codex-cli 0.179.0\nextra line\n")},
+		HTTPClient: srv.Client(),
+		Clock:      fixedClock{time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)},
+		NPMBaseURL: srv.URL,
+		HostID:     "homelab",
+		HostRole:   "hub",
+	}
+	if err := vc.CheckProvider(context.Background(), "codex", codexPC); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.ListHostCLIVersions("codex")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("expected 1 host_cli_versions row, got %+v err=%v", rows, err)
+	}
+	if rows[0].RawOutput != "codex-cli 0.179.0" || rows[0].InstalledVersion != "0.179.0" || rows[0].UpdateHint == "" {
+		t.Fatalf("unexpected stored host_cli_versions provenance: %+v", rows[0])
 	}
 }
