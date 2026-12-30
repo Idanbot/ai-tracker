@@ -158,9 +158,10 @@ func ReconcileSnapshot(s *store.Store, prev *store.QuotaSnapshot, curr store.Quo
 			}
 		}
 		res.SpecialResets = append(res.SpecialResets, *specialReset)
-		if specialReset.WindowType == "weekly" {
+		switch specialReset.WindowType {
+		case "weekly":
 			res.WeeklyResetDetected = true
-		} else if specialReset.WindowType == "monthly" {
+		case "monthly":
 			monthlyResetDetected = true
 			res.MonthlyResetDetected = true
 		}

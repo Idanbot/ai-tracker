@@ -115,9 +115,7 @@ func DetectLargestWindowSpecialReset(prev, curr store.QuotaSnapshot) *store.Spec
 		earlyHrs = 0
 	}
 
-	kind := SpecialResetEarlyUnscheduled
-	confidence := "inferred"
-	var reason string
+	var kind, confidence, reason string
 
 	switch {
 	case creditConsumedHint:

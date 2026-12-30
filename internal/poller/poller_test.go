@@ -154,6 +154,8 @@ func TestVersionCheckerDetectsUpdate(t *testing.T) {
 		HTTPClient: srv.Client(),
 		Clock:      fixedClock{time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)},
 		NPMBaseURL: srv.URL,
+		HostID:     "homelab",
+		HostRole:   "hub",
 		OnUpdate: func(provider, installed, latest string) {
 			alerted = provider + ":" + installed + "->" + latest
 		},

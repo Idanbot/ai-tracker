@@ -167,9 +167,10 @@ func BuildQuotaPeriodHistory(
 			bm = &bucketMeta{provider: ar.Provider, bucket: ar.BucketGroup}
 			bucketMap[k] = bm
 		}
-		if ar.PeriodType == "weekly" {
+		switch ar.PeriodType {
+		case "weekly":
 			bm.hasW = true
-		} else if ar.PeriodType == "monthly" {
+		case "monthly":
 			bm.hasM = true
 		}
 	}
@@ -620,7 +621,8 @@ func attachSpecialResetsToCycles(
 		var sameAnchorPostPeak float64
 		for _, sr := range resets {
 			// For derived monthly rollups on weekly-only buckets, aggregate weekly special resets falling in the month.
-			if sr.WindowType != periodType && !(periodType == "monthly" && e.IsDerived && sr.WindowType == "weekly") {
+			derivedMonthlyWeekly := periodType == "monthly" && e.IsDerived && sr.WindowType == "weekly"
+			if sr.WindowType != periodType && !derivedMonthlyWeekly {
 				continue
 			}
 			belongs := false

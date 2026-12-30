@@ -356,9 +356,10 @@ func (vc *VersionChecker) CheckProvider(ctx context.Context, name string, pc con
 	hostRole := vc.resolvedHostRole()
 	if installed != "" {
 		hint := UpdateHintFor(name, hostRole, pc)
-		if prov.Environment == "docker-bind-mount" {
+		switch prov.Environment {
+		case "docker-bind-mount":
 			hint = fmt.Sprintf("update bind-mounted %s on host (%s) & recreate hub", pc.CLIBinary, prov.ResolvedPath)
-		} else if prov.Environment == "host-mise" {
+		case "host-mise":
 			hint = fmt.Sprintf("mise upgrade %s", pc.CLIBinary)
 		}
 		_ = vc.Store.UpsertHostCLIVersion(store.HostCLIVersion{
