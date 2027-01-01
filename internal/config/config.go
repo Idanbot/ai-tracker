@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -517,11 +519,20 @@ func (c *Config) LookupPrice(provider, model string) ModelPrice {
 	return ModelPrice{Provider: provider, Model: model}
 }
 
+func cloneStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
 // Clone returns a deep copy of the Config.
 func (c *Config) Clone() *Config {
 	out := *c
-	out.Hermes.ProviderFilter = append([]string(nil), c.Hermes.ProviderFilter...)
-	out.Alerts.MorningBrief.Providers = append([]string(nil), c.Alerts.MorningBrief.Providers...)
+	out.Hermes.ProviderFilter = cloneStringSlice(c.Hermes.ProviderFilter)
+	out.Alerts.MorningBrief.Providers = cloneStringSlice(c.Alerts.MorningBrief.Providers)
 	out.Providers = make(map[string]ProviderConf, len(c.Providers))
 	for k, v := range c.Providers {
 		out.Providers[k] = v
@@ -597,6 +608,8 @@ type RuntimeSettings struct {
 func (c *Config) ToRuntimeSettings() RuntimeSettings {
 	tg := c.Telegram
 	tg.BotToken = ""
+	alerts := c.Alerts
+	alerts.MorningBrief.Providers = cloneStringSlice(alerts.MorningBrief.Providers)
 	provs := make(map[string]ProviderConf, len(c.Providers))
 	for k, v := range c.Providers {
 		provs[k] = v
@@ -607,10 +620,35 @@ func (c *Config) ToRuntimeSettings() RuntimeSettings {
 		QuietHours:  c.QuietHours,
 		Polling:     c.Polling,
 		Telegram:    tg,
-		Alerts:      c.Alerts,
+		Alerts:      alerts,
 		Providers:   provs,
 		Pricing:     append([]ModelPrice(nil), c.Pricing...),
 	}
+}
+
+func mergeProviderMetadata(base, incoming ProviderConf) ProviderConf {
+	if incoming.DisplayName == "" {
+		incoming.DisplayName = base.DisplayName
+	}
+	if incoming.PlanName == "" {
+		incoming.PlanName = base.PlanName
+	}
+	if incoming.CLIBinary == "" {
+		incoming.CLIBinary = base.CLIBinary
+	}
+	if incoming.NPMPackage == "" {
+		incoming.NPMPackage = base.NPMPackage
+	}
+	if incoming.ReleasesURL == "" {
+		incoming.ReleasesURL = base.ReleasesURL
+	}
+	if incoming.Has5hLimitOverride == "" {
+		incoming.Has5hLimitOverride = base.Has5hLimitOverride
+	}
+	if incoming.BillingResetDay == 0 {
+		incoming.BillingResetDay = base.BillingResetDay
+	}
+	return incoming
 }
 
 // ApplyRuntimeSettings overlays persisted/edited settings onto Config without clearing secrets.
@@ -623,6 +661,7 @@ func (c *Config) ApplyRuntimeSettings(rs RuntimeSettings) error {
 	next.QuietHours = rs.QuietHours
 	next.Polling = rs.Polling
 	next.Alerts = rs.Alerts
+	next.Alerts.MorningBrief.Providers = cloneStringSlice(rs.Alerts.MorningBrief.Providers)
 	next.Telegram.Enabled = rs.Telegram.Enabled
 	next.Telegram.ChatID = rs.Telegram.ChatID
 	if rs.Telegram.APIBaseURL != "" {
@@ -630,6 +669,9 @@ func (c *Config) ApplyRuntimeSettings(rs RuntimeSettings) error {
 	}
 	if len(rs.Providers) > 0 {
 		for k, v := range rs.Providers {
+			if base, ok := next.Providers[k]; ok {
+				v = mergeProviderMetadata(base, v)
+			}
 			next.Providers[k] = v
 		}
 	}
@@ -641,4 +683,122 @@ func (c *Config) ApplyRuntimeSettings(rs RuntimeSettings) error {
 	}
 	*c = *next
 	return nil
+}
+
+// ApplyRuntimeSettingsJSON safely merges raw RuntimeSettings JSON onto Config while preserving
+// defaults for newly added nested struct and per-provider fields across upgrades.
+// When isStartupRestore is true, legacy invalid/zeroed fields fall back to base defaults and
+// newly supplied environment Telegram credentials are not wiped by older empty persisted state.
+func (c *Config) ApplyRuntimeSettingsJSON(raw []byte, isStartupRestore bool) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return fmt.Errorf("empty runtime settings JSON")
+	}
+
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &top); err != nil {
+		return fmt.Errorf("invalid settings JSON: %w", err)
+	}
+
+	base := c.Clone()
+	rs := base.ToRuntimeSettings()
+
+	unmarshalSection := func(key string, dst any) error {
+		v, ok := top[key]
+		if !ok {
+			return nil
+		}
+		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return nil
+		}
+		return json.Unmarshal(v, dst)
+	}
+
+	if err := unmarshalSection("timezone", &rs.Timezone); err != nil {
+		return fmt.Errorf("invalid timezone JSON: %w", err)
+	}
+	if err := unmarshalSection("active_hours", &rs.ActiveHours); err != nil {
+		return fmt.Errorf("invalid active_hours JSON: %w", err)
+	}
+	if err := unmarshalSection("quiet_hours", &rs.QuietHours); err != nil {
+		return fmt.Errorf("invalid quiet_hours JSON: %w", err)
+	}
+	if err := unmarshalSection("polling", &rs.Polling); err != nil {
+		return fmt.Errorf("invalid polling JSON: %w", err)
+	}
+	if err := unmarshalSection("telegram", &rs.Telegram); err != nil {
+		return fmt.Errorf("invalid telegram JSON: %w", err)
+	}
+	if err := unmarshalSection("alerts", &rs.Alerts); err != nil {
+		return fmt.Errorf("invalid alerts JSON: %w", err)
+	}
+	if rawAlerts, ok := top["alerts"]; ok && !bytes.Equal(bytes.TrimSpace(rawAlerts), []byte("null")) {
+		var alertMap map[string]json.RawMessage
+		if err := json.Unmarshal(rawAlerts, &alertMap); err == nil {
+			if rawMB, hasMB := alertMap["morning_brief"]; hasMB && bytes.Equal(bytes.TrimSpace(rawMB), []byte("null")) {
+				rs.Alerts.MorningBrief = base.Alerts.MorningBrief
+			}
+		}
+	}
+	if rawProvs, ok := top["providers"]; ok && !bytes.Equal(bytes.TrimSpace(rawProvs), []byte("null")) {
+		var provMap map[string]json.RawMessage
+		if err := json.Unmarshal(rawProvs, &provMap); err != nil {
+			return fmt.Errorf("invalid providers JSON: %w", err)
+		}
+		for k, praw := range provMap {
+			if bytes.Equal(bytes.TrimSpace(praw), []byte("null")) {
+				continue
+			}
+			cur := rs.Providers[k]
+			if err := json.Unmarshal(praw, &cur); err != nil {
+				return fmt.Errorf("invalid provider %q JSON: %w", k, err)
+			}
+			if baseProv, hadBase := base.Providers[k]; hadBase {
+				cur = mergeProviderMetadata(baseProv, cur)
+			}
+			rs.Providers[k] = cur
+		}
+	}
+	if err := unmarshalSection("model_pricing", &rs.Pricing); err != nil {
+		return fmt.Errorf("invalid model_pricing JSON: %w", err)
+	}
+
+	if isStartupRestore {
+		// Never let an older pre-Telegram DB snapshot overwrite newly configured env credentials.
+		if strings.TrimSpace(rs.Telegram.ChatID) == "" && strings.TrimSpace(base.Telegram.ChatID) != "" {
+			rs.Telegram.ChatID = base.Telegram.ChatID
+			if base.Telegram.BotToken != "" && !rs.Telegram.Enabled {
+				rs.Telegram.Enabled = base.Telegram.Enabled
+			}
+		}
+		// Normalize legacy zero/invalid bounds gracefully on startup so one stale field
+		// cannot cause all other persisted settings to be discarded.
+		if rs.Timezone == "" {
+			rs.Timezone = base.Timezone
+		} else if _, err := time.LoadLocation(rs.Timezone); err != nil {
+			rs.Timezone = base.Timezone
+		}
+		if rs.ActiveHours.StartHour < 0 || rs.ActiveHours.StartHour > 23 || rs.ActiveHours.EndHour < 1 || rs.ActiveHours.EndHour > 24 {
+			rs.ActiveHours = base.ActiveHours
+		}
+		if rs.QuietHours.StartHour < 0 || rs.QuietHours.StartHour > 23 || rs.QuietHours.EndHour < 0 || rs.QuietHours.EndHour > 24 {
+			rs.QuietHours = base.QuietHours
+		}
+		if rs.Polling.IntervalMinutes < 5 || rs.Polling.IntervalMinutes > 1440 {
+			rs.Polling.IntervalMinutes = base.Polling.IntervalMinutes
+		}
+		if rs.Polling.JitterMinMinutes < 0 || rs.Polling.JitterMaxMinutes < rs.Polling.JitterMinMinutes {
+			rs.Polling.JitterMinMinutes = base.Polling.JitterMinMinutes
+			rs.Polling.JitterMaxMinutes = base.Polling.JitterMaxMinutes
+		}
+		if rs.Polling.PostResetDelayMinMinutes < 0 || rs.Polling.PostResetDelayMaxMinutes < rs.Polling.PostResetDelayMinMinutes {
+			rs.Polling.PostResetDelayMinMinutes = base.Polling.PostResetDelayMinMinutes
+			rs.Polling.PostResetDelayMaxMinutes = base.Polling.PostResetDelayMaxMinutes
+		}
+		if err := rs.Alerts.MorningBrief.Validate(); err != nil {
+			rs.Alerts.MorningBrief = base.Alerts.MorningBrief
+		}
+	}
+
+	return c.ApplyRuntimeSettings(rs)
 }

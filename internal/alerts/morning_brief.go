@@ -158,30 +158,33 @@ func (e *Engine) BuildMorningBrief(now time.Time, override *config.MorningBriefC
 			}
 			lines := []string{"🔷 " + label}
 			if mb.Include5h && it.snap.Has5hWindow {
-				line := fmt.Sprintf("  5h  %s %.0f%%", progressBar(it.est5), it.est5)
-				if it.est5 >= 1 && it.snap.Reset5hAt != nil && it.snap.Reset5hAt.After(now) {
-					line += " · resets in " + formatCountdown(it.snap.Reset5hAt.Sub(now))
+				suffix := "ready"
+				if it.est5 >= 1 {
+					suffix = ""
+					if it.snap.Reset5hAt != nil && it.snap.Reset5hAt.After(now) {
+						suffix = "resets in " + formatCountdown(it.snap.Reset5hAt.Sub(now))
+					}
 				}
-				lines = append(lines, line)
+				lines = append(lines, formatBarLine("5h", it.est5, suffix))
 			}
 			if it.snap.HasWeeklyWindow {
-				line := fmt.Sprintf("  Wk  %s %.0f%% (%.0f%% left)", progressBar(it.estW), it.estW, it.plan.RemainingWeeklyPct)
+				meta := fmt.Sprintf("%.0f%% left", it.plan.RemainingWeeklyPct)
 				if it.snap.ResetWeeklyAt != nil && it.snap.ResetWeeklyAt.After(now) {
-					line += " · " + formatCountdown(it.snap.ResetWeeklyAt.Sub(now))
+					meta += " · " + formatCountdown(it.snap.ResetWeeklyAt.Sub(now))
 				}
-				lines = append(lines, line)
+				lines = append(lines, formatBarLine("Wk", it.estW, meta))
 				if mb.IncludeWeeklyPlan {
-					lines = append(lines, "  "+formatWeeklyPlanLine(it.plan, mb.IncludeWorkHours, true))
+					lines = append(lines, "↳ "+formatWeeklyPlanLine(it.plan, mb.IncludeWorkHours, true))
 				}
 			}
 			if it.monthly != nil && it.snap.HasMonthlyWindow {
-				line := fmt.Sprintf("  Mo  %s %.0f%% (%.0f%% left)", progressBar(it.estM), it.estM, it.monthly.RemainingMonthlyPct)
+				meta := fmt.Sprintf("%.0f%% left", it.monthly.RemainingMonthlyPct)
 				if it.snap.ResetMonthlyAt != nil && it.snap.ResetMonthlyAt.After(now) {
-					line += " · " + formatCountdown(it.snap.ResetMonthlyAt.Sub(now))
+					meta += " · " + formatCountdown(it.snap.ResetMonthlyAt.Sub(now))
 				}
-				lines = append(lines, line)
+				lines = append(lines, formatBarLine("Mo", it.estM, meta))
 				if mb.IncludeMonthlyPlan {
-					lines = append(lines, "  "+formatMonthlyPlanLine(*it.monthly, mb.IncludeWorkHours, true))
+					lines = append(lines, "↳ "+formatMonthlyPlanLine(*it.monthly, mb.IncludeWorkHours, true))
 				}
 			}
 			sections = append(sections, strings.Join(lines, "\n"))
@@ -505,4 +508,13 @@ func formatHours(h float64) string {
 func progressBar(pct float64) string {
 	filled := int(math.Round(math.Max(0, math.Min(100, pct)) / 10.0))
 	return "[" + strings.Repeat("█", filled) + strings.Repeat("░", 10-filled) + "]"
+}
+
+func formatBarLine(label string, pct float64, suffix string) string {
+	clamped := math.Max(0, math.Min(100, pct))
+	base := fmt.Sprintf("%-2s %s %3.0f%%", label, progressBar(clamped), clamped)
+	if strings.TrimSpace(suffix) == "" {
+		return base
+	}
+	return base + " · " + strings.TrimSpace(suffix)
 }

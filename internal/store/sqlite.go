@@ -1292,19 +1292,28 @@ func (s *Store) SaveSettingJSON(key string, v any) error {
 	return err
 }
 
-// LoadSettingJSON reads a JSON setting into out. Returns (false, nil) if absent.
-func (s *Store) LoadSettingJSON(key string, out any) (bool, error) {
+// LoadSettingRaw reads the raw JSON bytes of a persisted setting. Returns (nil, false, nil) if absent.
+func (s *Store) LoadSettingRaw(key string) ([]byte, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var raw string
 	err := s.db.QueryRow(`SELECT value_json FROM settings WHERE key = ?`, key).Scan(&raw)
 	if err == sql.ErrNoRows {
-		return false, nil
+		return nil, false, nil
 	}
 	if err != nil {
+		return nil, false, err
+	}
+	return []byte(raw), true, nil
+}
+
+// LoadSettingJSON reads a JSON setting into out. Returns (false, nil) if absent.
+func (s *Store) LoadSettingJSON(key string, out any) (bool, error) {
+	raw, found, err := s.LoadSettingRaw(key)
+	if err != nil || !found {
 		return false, err
 	}
-	if err := json.Unmarshal([]byte(raw), out); err != nil {
+	if err := json.Unmarshal(raw, out); err != nil {
 		return false, err
 	}
 	return true, nil

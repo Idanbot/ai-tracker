@@ -1,12 +1,14 @@
 package api
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -28,6 +30,7 @@ import (
 // Server wires REST endpoints, OTLP ingestion, Prometheus /metrics, and static SvelteKit hosting.
 type Server struct {
 	mu             sync.RWMutex
+	settingsMu     sync.Mutex
 	cfg            *config.Config
 	store          *store.Store
 	scheduler      *poller.Scheduler
@@ -489,24 +492,32 @@ func (s *Server) handleResetBucketRatios(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
-	rs := s.GetConfig().ToRuntimeSettings()
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&rs); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid settings JSON"})
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read settings body"})
 		return
 	}
-	s.mu.Lock()
-	if err := s.cfg.ApplyRuntimeSettings(rs); err != nil {
-		s.mu.Unlock()
+
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+
+	next := s.GetConfig()
+	if err := next.ApplyRuntimeSettingsJSON(raw, false); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	updated := s.cfg.ToRuntimeSettings()
-	s.mu.Unlock()
+	updated := next.ToRuntimeSettings()
 
+	// Persist to SQLite before committing to in-memory config so memory and DB never diverge.
 	if err := s.store.SaveSettingJSON("runtime_settings", updated); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+
+	s.mu.Lock()
+	s.cfg = next
+	s.mu.Unlock()
+
 	if s.scheduler != nil {
 		s.scheduler.Reschedule()
 	}
@@ -692,12 +703,24 @@ func (s *Server) handleTestAlert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
+	cfg := s.GetConfig()
+	mb := cfg.Alerts.MorningBrief
+	pushMode := "audible"
+	if mb.Silent {
+		pushMode = "silent"
+	}
+	sched := alerts.MorningBriefScheduledTime(cfg, now).Format("15:04")
+	body := fmt.Sprintf(
+		"Outbound Telegram alerting is configured and ready.\n5h [███████░░░]  70%% · sample progress bar\nMorning brief: %s · %s · %s (%s)\nQuiet hours: %02d:00–%02d:00",
+		mb.Format, pushMode, sched, cfg.Timezone,
+		cfg.QuietHours.StartHour, cfg.QuietHours.EndHour,
+	)
 	status, err := s.alerts.Dispatch(
 		r.Context(), now,
 		"manual-test-"+strconv.FormatInt(now.UnixNano(), 10),
 		"system", "test_alert", "info",
 		"Test notification",
-		"Outbound Telegram alerting is configured correctly and ready to track resets.",
+		body,
 		true,
 	)
 	if err != nil {
@@ -729,14 +752,21 @@ func (s *Server) handlePreviewMorningBrief(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	override := s.GetConfig().Alerts.MorningBrief
-	if r.Body != nil && r.ContentLength != 0 {
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&override); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid morning brief config JSON"})
+	if r.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read morning brief config"})
 			return
 		}
-		if err := override.Validate(); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
+		if len(bytes.TrimSpace(raw)) > 0 {
+			if err := json.Unmarshal(raw, &override); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid morning brief config JSON"})
+				return
+			}
+			if err := override.Validate(); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
 		}
 	}
 	title, body, hasContent := s.alerts.BuildMorningBrief(time.Now().UTC(), &override, nil)
@@ -757,8 +787,28 @@ func (s *Server) handleSendMorningBrief(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "alerts engine unavailable"})
 		return
 	}
+	var overridePtr *config.MorningBriefConfig
+	if r.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read morning brief config"})
+			return
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			override := s.GetConfig().Alerts.MorningBrief
+			if err := json.Unmarshal(raw, &override); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid morning brief config JSON"})
+				return
+			}
+			if err := override.Validate(); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			overridePtr = &override
+		}
+	}
 	now := time.Now().UTC()
-	status, err := s.alerts.SendMorningBriefNow(r.Context(), now, nil)
+	status, err := s.alerts.SendMorningBriefNow(r.Context(), now, overridePtr)
 	if err != nil {
 		_ = s.store.InsertActivityLog(store.ActivityLog{
 			TS:       now,

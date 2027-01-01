@@ -10,6 +10,7 @@
 	import UtilizationScoreCard from '$lib/components/UtilizationScoreCard.svelte';
 	import WhatIfSimulator from '$lib/components/WhatIfSimulator.svelte';
 	import { countProviderLogIssues } from '$lib/selectors';
+	import { normalizeSettings, serializeSettings, validateSettingsForSave } from '$lib/settings';
 	import { createThemeState, runViewTransition } from '$lib/theme.svelte';
 	import type {
 		ActivityLog,
@@ -86,7 +87,17 @@
 	let errorNotice = $state<string>('');
 	let nowMs = $state<number>(Date.now());
 	let savingSettings = $state<boolean>(false);
+	let savedSettingsJSON = $state<string>('');
+	let settingsSaveState = $state<'idle' | 'dirty' | 'saving' | 'saved' | 'error'>('idle');
+	let settingsSaveError = $state<string>('');
+	let settingsSavedAt = $state<string>('');
+	let settingsSaveSeq = 0;
+	let autoSaveTimer: number | null = null;
 	let pollingProvider = $state<string>('');
+
+	const settingsDirty = $derived(
+		settings !== null && savedSettingsJSON !== '' && serializeSettings(settings) !== savedSettingsJSON
+	);
 
 	// Request ordering & cancellation to eliminate race conditions on rapid range switches.
 	let dashReqId = 0;
@@ -245,30 +256,13 @@
 		}
 	}
 
-	function normalizeSettings(rs: RuntimeSettings): RuntimeSettings {
-		for (const key of Object.keys(rs.providers)) {
-			if (rs.providers[key].poll_interval_minutes === undefined) {
-				rs.providers[key].poll_interval_minutes = 0;
-			}
-			if (rs.providers[key].five_hour_share_pct === undefined) {
-				rs.providers[key].five_hour_share_pct = 0;
-			}
-			if (rs.providers[key].weekly_share_pct === undefined) {
-				rs.providers[key].weekly_share_pct = 0;
-			}
-		}
-		if (rs.alerts.morning_brief && !Array.isArray(rs.alerts.morning_brief.providers)) {
-			rs.alerts.morning_brief.providers = [];
-		}
-		if (rs.alerts.enable_special_reset_alerts === undefined) {
-			rs.alerts.enable_special_reset_alerts = true;
-		}
-		return rs;
-	}
-
 	async function loadSettings() {
 		try {
-			settings = normalizeSettings(await api.getSettings());
+			const loaded = normalizeSettings(await api.getSettings());
+			settings = loaded;
+			savedSettingsJSON = serializeSettings(loaded);
+			settingsSaveState = 'idle';
+			settingsSaveError = '';
 		} catch (e) {
 			flash(`Failed to load settings: ${e instanceof Error ? e.message : String(e)}`, true);
 		}
@@ -279,11 +273,14 @@
 			loadDashboard(rangeDays),
 			loadTimeseries(rangeDays),
 			loadStaticCharts(),
-			activeTab === 'settings' ? loadSettings() : Promise.resolve()
+			activeTab === 'settings' && !settingsDirty ? loadSettings() : Promise.resolve()
 		]);
 	}
 
 	function selectTab(tab: TabID) {
+		if (activeTab === 'settings' && tab !== 'settings' && settingsDirty) {
+			void persistSettings({ silent: true });
+		}
 		runViewTransition(() => {
 			activeTab = tab;
 		});
@@ -505,20 +502,115 @@
 		}
 	}
 
-	async function saveSettings(event: SubmitEvent) {
-		event.preventDefault();
-		if (!settings) return;
+	async function persistSettings(opts?: { silent?: boolean; force?: boolean }): Promise<boolean> {
+		if (!settings) return false;
+		if (autoSaveTimer !== null) {
+			window.clearTimeout(autoSaveTimer);
+			autoSaveTimer = null;
+		}
+		const payloadJSON = serializeSettings(settings);
+		if (!opts?.force && payloadJSON === savedSettingsJSON) {
+			if (settingsSaveState === 'dirty') settingsSaveState = 'saved';
+			return true;
+		}
+		const validationErr = validateSettingsForSave(settings);
+		if (validationErr) {
+			settingsSaveState = 'error';
+			settingsSaveError = validationErr;
+			if (!opts?.silent) {
+				flash(validationErr, true);
+			}
+			return false;
+		}
+
+		const seq = ++settingsSaveSeq;
+		const snapshot = JSON.parse(payloadJSON) as RuntimeSettings;
 		savingSettings = true;
+		settingsSaveState = 'saving';
+		settingsSaveError = '';
 		try {
-			settings = normalizeSettings(await api.saveSettings(settings));
-			flash('Settings saved and poll schedule updated.');
-			await loadDashboard(rangeDays);
+			const saved = normalizeSettings(await api.saveSettings(snapshot));
+			const normalizedJSON = serializeSettings(saved);
+			savedSettingsJSON = normalizedJSON;
+			if (seq === settingsSaveSeq) {
+				settingsSavedAt = new Date().toISOString();
+				// Only overwrite local reactive state if the user didn't continue editing mid-request.
+				if (serializeSettings(settings) === payloadJSON) {
+					settings = saved;
+					settingsSaveState = 'saved';
+				} else {
+					settingsSaveState = 'dirty';
+				}
+			}
+			if (!opts?.silent) {
+				flash('Settings saved and persisted.');
+			}
+			void loadDashboard(rangeDays);
+			return true;
 		} catch (e) {
-			flash(`Failed to save settings: ${e instanceof Error ? e.message : String(e)}`, true);
+			const msg = e instanceof Error ? e.message : String(e);
+			if (seq === settingsSaveSeq) {
+				settingsSaveState = 'error';
+				settingsSaveError = msg;
+			}
+			if (!opts?.silent) {
+				flash(`Failed to save settings: ${msg}`, true);
+			}
+			return false;
 		} finally {
-			savingSettings = false;
+			if (seq === settingsSaveSeq) {
+				savingSettings = false;
+			}
 		}
 	}
+
+	async function saveSettings(event: SubmitEvent) {
+		event.preventDefault();
+		await persistSettings({ silent: false, force: true });
+	}
+
+	function discardSettings() {
+		if (!savedSettingsJSON) return;
+		if (autoSaveTimer !== null) {
+			window.clearTimeout(autoSaveTimer);
+			autoSaveTimer = null;
+		}
+		settings = normalizeSettings(JSON.parse(savedSettingsJSON) as RuntimeSettings);
+		settingsSaveState = 'idle';
+		settingsSaveError = '';
+	}
+
+	// Automatically persist valid settings changes after a brief pause so edits never get lost.
+	$effect(() => {
+		if (!settings || savedSettingsJSON === '') return;
+		const currentJSON = serializeSettings(settings);
+		if (currentJSON === savedSettingsJSON) {
+			if (settingsSaveState === 'dirty' || settingsSaveState === 'error') {
+				settingsSaveState = settingsSavedAt ? 'saved' : 'idle';
+				settingsSaveError = '';
+			}
+			return;
+		}
+		const validationErr = validateSettingsForSave(settings);
+		if (validationErr) {
+			settingsSaveState = 'error';
+			settingsSaveError = validationErr;
+			return;
+		}
+		settingsSaveError = '';
+		if (!savingSettings) {
+			settingsSaveState = 'dirty';
+		}
+		const timer = window.setTimeout(() => {
+			autoSaveTimer = null;
+			void persistSettings({ silent: true });
+		}, 650);
+		autoSaveTimer = timer;
+		return () => {
+			window.clearTimeout(timer);
+			if (autoSaveTimer === timer) autoSaveTimer = null;
+		};
+	});
 
 	function addPricingRow(provider?: string, model?: string) {
 		if (!settings) return;
@@ -545,7 +637,7 @@
 			}
 		];
 		if (!model) newPriceModel = '';
-		flash(`Added ${prov}/${mod} — click Save Settings to persist.`);
+		flash(`Added ${prov}/${mod} — saving settings…`);
 	}
 
 	function removePricingRow(idx: number) {
@@ -741,10 +833,23 @@
 		}
 	}
 
-	async function sendMorningBrief() {
+	async function sendMorningBrief(fromSettings = false) {
 		try {
-			const body = await api.sendMorningBrief();
-			flash(`Morning brief status: ${body.status ?? 'ok'}.`);
+			let briefOverride = undefined;
+			if (fromSettings && settings?.alerts?.morning_brief) {
+				if (settingsDirty) {
+					const ok = await persistSettings({ silent: true });
+					if (!ok) {
+						flash(settingsSaveError || 'Fix invalid settings before sending.', true);
+						return;
+					}
+				}
+				briefOverride = settings.alerts.morning_brief;
+			}
+			const body = await api.sendMorningBrief(briefOverride);
+			flash(
+				`Morning brief sent (${briefOverride?.format ?? settings?.alerts?.morning_brief?.format ?? 'saved'} layout · status: ${body.status ?? 'ok'}).`
+			);
 			await loadDashboard(rangeDays);
 		} catch (e) {
 			flash(`Morning brief error: ${e instanceof Error ? e.message : String(e)}`, true);
@@ -854,6 +959,12 @@
 			);
 			observer.observe(chartsHostEl);
 		}
+		const handleBeforeUnload = () => {
+			if (settingsDirty && settings && validateSettingsForSave(settings) === null) {
+				void api.saveSettings(settings, { keepalive: true }).catch(() => {});
+			}
+		};
+		window.addEventListener('beforeunload', handleBeforeUnload);
 		const tick = window.setInterval(() => {
 			nowMs = Date.now();
 		}, 1000);
@@ -863,6 +974,8 @@
 		return () => {
 			cleanupTheme();
 			cleanupTriggers();
+			window.removeEventListener('beforeunload', handleBeforeUnload);
+			if (autoSaveTimer !== null) window.clearTimeout(autoSaveTimer);
 			dashAbort?.abort();
 			tsAbort?.abort();
 			window.clearInterval(tick);
@@ -1087,8 +1200,13 @@
 					bind:settings
 					unpricedModels={dashboard?.unpriced_observed_models ?? []}
 					saving={savingSettings}
+					dirty={settingsDirty}
+					saveState={settingsSaveState}
+					saveError={settingsSaveError}
+					savedAt={settingsSavedAt}
 					onSave={saveSettings}
-					onSendMorningBrief={() => void sendMorningBrief()}
+					onDiscard={discardSettings}
+					onSendMorningBrief={() => void sendMorningBrief(true)}
 					onAddPricingRow={addPricingRow}
 					onRemovePricingRow={removePricingRow}
 					onRatiosMutated={() => void Promise.all([loadDashboard(rangeDays), loadStaticCharts()])}

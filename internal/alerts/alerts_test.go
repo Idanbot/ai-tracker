@@ -633,3 +633,65 @@ func TestSpecialResetAlertsAndSuppressDuplicate(t *testing.T) {
 		t.Fatalf("expected no special alert when EnableSpecialResetAlerts=false, got %+v", spy.calls[before:])
 	}
 }
+
+func TestTelegramRichHTMLFormattingAndDynamicConfig(t *testing.T) {
+	body := strings.Join([]string{
+		"🔷 Codex Plus",
+		"5h [██████████] 100% · resets in 3h32m",
+		"Wk [███░░░░░░░]  27% · 73% left · 6d14h",
+		"↳ Wk plan (<5%): ~5×5h blocks · 21h span",
+		"Update: npm i -g @openai/codex@latest",
+		"💡 Fresh capacity & bonus ready.",
+	}, "\n")
+	rendered := FormatTelegramHTML("info", "morning_brief", "Morning status · Fri Jan 1", body)
+	for _, want := range []string{
+		"🤖 <b>AI-Tracker</b>  ·  <i>Morning Brief</i>",
+		"🌅 <b>Morning status · Fri Jan 1</b>",
+		"🔷 <b>Codex Plus</b>",
+		"<code>5h [██████████] 100%</code> · resets in 3h32m",
+		"<code>Wk [███░░░░░░░]  27%</code> · 73% left · 6d14h",
+		"↳ <b>Wk plan (&lt;5%):</b> ~5×5h blocks · 21h span",
+		"<b>Update:</b> <code>npm i -g @openai/codex@latest</code>",
+		"<blockquote>💡 Fresh capacity &amp; bonus ready.</blockquote>",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("rendered Telegram HTML missing %q:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "<code>morning_brief</code>") {
+		t.Fatalf("expected human-readable rule label instead of raw snake_case:\n%s", rendered)
+	}
+
+	// Dynamic GetConfig picks up updated ChatID without recreating TelegramClient.
+	var gotChatIDs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		if id, ok := payload["chat_id"].(string); ok {
+			gotChatIDs = append(gotChatIDs, id)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	liveCfg := config.TelegramConfig{
+		Enabled:    true,
+		BotToken:   "tok123",
+		ChatID:     "111",
+		APIBaseURL: srv.URL,
+	}
+	client := &TelegramClient{
+		GetConfig:  func() config.TelegramConfig { return liveCfg },
+		HTTPClient: srv.Client(),
+	}
+	if err := client.Send(context.Background(), "First", "Msg"); err != nil {
+		t.Fatal(err)
+	}
+	liveCfg.ChatID = "222"
+	if err := client.Send(context.Background(), "Second", "Msg"); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotChatIDs) != 2 || gotChatIDs[0] != "111" || gotChatIDs[1] != "222" {
+		t.Fatalf("expected dynamic chat_id update [111 222], got %v", gotChatIDs)
+	}
+}

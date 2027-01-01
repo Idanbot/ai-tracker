@@ -109,11 +109,12 @@ export const api = {
 		);
 	},
 	getSettings: () => fetchJSON<RuntimeSettings>('/api/v1/settings'),
-	saveSettings: (settings: RuntimeSettings) =>
+	saveSettings: (settings: RuntimeSettings, opts?: { keepalive?: boolean }) =>
 		fetchJSON<RuntimeSettings>('/api/v1/settings', {
 			method: 'PUT',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(settings)
+			body: JSON.stringify(settings),
+			keepalive: opts?.keepalive
 		}),
 	ratios: () => fetchJSON<RatiosPayload>('/api/v1/ratios'),
 	resetBucketRatios: (provider: string, bucket: string) =>
@@ -145,8 +146,16 @@ export const api = {
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify(cfg ?? {})
 		}),
-	sendMorningBrief: () =>
-		fetchJSON<{ status?: string }>('/api/v1/alerts/morning-brief', { method: 'POST' }),
+	sendMorningBrief: (cfg?: MorningBriefConfig) =>
+		fetchJSON<{ status?: string }>('/api/v1/alerts/morning-brief', {
+			method: 'POST',
+			...(cfg
+				? {
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify(cfg)
+					}
+				: {})
+		}),
 	createBillingPlan: (plan: Omit<SubscriptionPlan, 'id' | 'updated_at'>) =>
 		fetchJSON<{ plan: SubscriptionPlan; plans: SubscriptionPlan[]; summary: BillingSummary }>(
 			'/api/v1/billing/plans',

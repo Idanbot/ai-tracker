@@ -52,11 +52,14 @@ func main() {
 	}
 	defer s.Close()
 
-	// Restore Web UI settings persisted across restarts, preserving defaults for newly added fields.
-	savedSettings := cfg.ToRuntimeSettings()
-	if found, err := s.LoadSettingJSON("runtime_settings", &savedSettings); err == nil && found {
-		if err := cfg.ApplyRuntimeSettings(savedSettings); err != nil {
+	// Restore Web UI settings persisted across restarts, merging safely over defaults for newly added fields.
+	if rawSettings, found, err := s.LoadSettingRaw("runtime_settings"); err != nil {
+		log.Printf("warning: failed to load persisted runtime_settings: %v", err)
+	} else if found {
+		if err := cfg.ApplyRuntimeSettingsJSON(rawSettings, true); err != nil {
 			log.Printf("warning: ignored invalid persisted runtime_settings: %v", err)
+		} else {
+			log.Printf("restored persisted runtime_settings (tz=%s, morning_brief=%s)", cfg.Timezone, cfg.Alerts.MorningBrief.Format)
 		}
 	}
 
@@ -75,9 +78,9 @@ func main() {
 	}
 
 	tg := &alerts.TelegramClient{
-		BotToken:   cfg.Telegram.BotToken,
-		ChatID:     cfg.Telegram.ChatID,
-		APIBaseURL: cfg.Telegram.APIBaseURL,
+		GetConfig: func() config.TelegramConfig {
+			return getCfg().Telegram
+		},
 	}
 	alertEng := alerts.NewEngine(s, getCfg, tg)
 

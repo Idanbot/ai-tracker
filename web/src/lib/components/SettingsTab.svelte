@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Plus, RefreshCw, RotateCcw, Send, Trash2 } from '@lucide/svelte';
+	import { AlertTriangle, Check, Plus, RefreshCw, RotateCcw, Send, Trash2 } from '@lucide/svelte';
 	import { api } from '$lib/api';
 	import Badge from '$lib/components/ui/badge/Badge.svelte';
 	import Button from '$lib/components/ui/button/Button.svelte';
@@ -9,13 +9,19 @@
 	import Select from '$lib/components/ui/select/Select.svelte';
 	import Switch from '$lib/components/ui/switch/Switch.svelte';
 	import { formatRange } from '$lib/format';
+	import { parseTelegramPreviewLines } from '$lib/settings';
 	import type { MorningBriefPreview, RatiosPayload, RuntimeSettings, UnpricedModel } from '$lib/types';
 
 	interface Props {
 		settings: RuntimeSettings | null;
 		unpricedModels: UnpricedModel[];
 		saving: boolean;
+		dirty?: boolean;
+		saveState?: 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
+		saveError?: string;
+		savedAt?: string;
 		onSave: (e: SubmitEvent) => void;
+		onDiscard?: () => void;
 		onSendMorningBrief: () => void;
 		onAddPricingRow: (provider?: string, model?: string) => void;
 		onRemovePricingRow: (idx: number) => void;
@@ -31,7 +37,12 @@
 		settings = $bindable(null),
 		unpricedModels,
 		saving,
+		dirty = false,
+		saveState = 'idle',
+		saveError = '',
+		savedAt = '',
 		onSave,
+		onDiscard,
 		onSendMorningBrief,
 		onAddPricingRow,
 		onRemovePricingRow,
@@ -51,6 +62,15 @@
 	let ratiosError = $state('');
 	let resettingBucket = $state('');
 	let settingsSection = $state<'general' | 'alerts' | 'providers' | 'pricing' | 'ratios'>('general');
+
+	const previewLines = $derived(
+		briefPreview?.body ? parseTelegramPreviewLines(briefPreview.body) : []
+	);
+	const savedTimeLabel = $derived(
+		savedAt
+			? new Date(savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+			: ''
+	);
 
 	async function loadRatios() {
 		ratiosLoading = true;
@@ -181,6 +201,7 @@
 			weekly_underuse_min_remaining_pct: 25,
 			weekly_target_remaining_pct: 5,
 			enable_weekly_monthly_reset_alerts: true,
+			enable_special_reset_alerts: true,
 			enable_5h_reset_alerts: true,
 			enable_start_clock_nudge: true,
 			enable_cli_update_alerts: true,
@@ -292,11 +313,45 @@
 				</div>
 
 				{#if settingsSection !== 'ratios'}
-					<Button type="submit" size="sm" disabled={saving}>
-						{saving ? 'Saving…' : 'Save Settings'}
-					</Button>
+					<div class="flex flex-wrap items-center gap-2">
+						{#if saveState === 'saving' || saving}
+							<Badge variant="info">Saving…</Badge>
+						{:else if saveState === 'error'}
+							<Badge variant="danger">Save failed</Badge>
+						{:else if dirty}
+							<Badge variant="warning">Unsaved changes</Badge>
+						{:else if saveState === 'saved'}
+							<Badge variant="success">
+								<Check class="mr-0.5 inline h-3 w-3" aria-hidden="true" />
+								Saved{savedTimeLabel ? ` · ${savedTimeLabel}` : ''}
+							</Badge>
+						{/if}
+						{#if dirty && onDiscard}
+							<Button variant="ghost" size="sm" onclick={onDiscard} disabled={saving}>
+								Discard
+							</Button>
+						{/if}
+						<Button type="submit" size="sm" disabled={saving}>
+							{saving ? 'Saving…' : 'Save Settings'}
+						</Button>
+					</div>
 				{/if}
 			</div>
+
+			{#if saveState === 'error' && saveError}
+				<div
+					role="alert"
+					class="semantic-danger flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs"
+				>
+					<span class="flex items-center gap-1.5">
+						<AlertTriangle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+						{saveError}
+					</span>
+					{#if dirty && onDiscard}
+						<Button variant="outline" size="sm" onclick={onDiscard}>Revert</Button>
+					{/if}
+				</div>
+			{/if}
 
 			{#if settingsSection === 'general'}
 			<Card class="space-y-4 p-4">
@@ -343,6 +398,14 @@
 						<Input id="set-active-end" type="number" min="1" max="24" bind:value={settings.active_hours.end_hour} class="mt-1" />
 					</div>
 					<div>
+						<Label for="set-quiet-start">Quiet start hour</Label>
+						<Input id="set-quiet-start" type="number" min="0" max="23" bind:value={settings.quiet_hours.start_hour} class="mt-1" />
+					</div>
+					<div>
+						<Label for="set-quiet-end">Quiet end hour (brief trigger)</Label>
+						<Input id="set-quiet-end" type="number" min="0" max="24" bind:value={settings.quiet_hours.end_hour} class="mt-1" />
+					</div>
+					<div>
 						<Label for="set-tg-chat">Telegram Chat ID</Label>
 						<Input id="set-tg-chat" bind:value={settings.telegram.chat_id} class="mt-1" />
 					</div>
@@ -352,7 +415,7 @@
 					</div>
 				</div>
 				<p class="text-[11px] text-muted-foreground">
-					Poll intervals accept 5–1440 minutes (with random jitter to avoid synchronized hits). Changes reschedule immediately on save.
+					Poll intervals accept 5–1440 minutes (with random jitter to avoid synchronized hits). Changes auto-save to SQLite and apply immediately without restarting the hub.
 				</p>
 			</Card>
 			{/if}
@@ -457,13 +520,23 @@
 						</div>
 					</div>
 					<div class="flex flex-wrap items-center gap-2">
+						{#if saveState === 'saving' || saving}
+							<span class="text-[11px] text-muted-foreground">Saving…</span>
+						{:else if dirty}
+							<span class="text-[11px] font-medium text-warning-fg">Auto-saving…</span>
+						{:else if saveState === 'saved'}
+							<span class="inline-flex items-center gap-1 text-[11px] text-success-fg">
+								<Check class="h-3 w-3" aria-hidden="true" />
+								Saved
+							</span>
+						{/if}
 						<Button variant="outline" size="sm" onclick={() => void refreshBriefPreview()} disabled={briefPreviewLoading}>
 							<RefreshCw class="h-3.5 w-3.5 {briefPreviewLoading ? 'animate-spin' : ''}" aria-hidden="true" />
 							Refresh Preview
 						</Button>
-						<Button variant="secondary" size="sm" onclick={onSendMorningBrief}>
+						<Button variant="secondary" size="sm" onclick={onSendMorningBrief} disabled={saving}>
 							<Send class="h-3.5 w-3.5" aria-hidden="true" />
-							Send Now
+							{dirty ? 'Save & Send Now' : 'Send Now'}
 						</Button>
 					</div>
 				</div>
@@ -552,17 +625,51 @@
 					</div>
 				</div>
 
-				<div class="space-y-1.5 rounded-xl border border-border bg-surface p-4">
+				<div class="space-y-2 rounded-xl border border-border bg-surface p-4">
 					<div class="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
-						<span>Live Telegram Preview</span>
+						<span>Live Telegram Preview ({settings.alerts.morning_brief.format})</span>
 						<span>{settings.alerts.morning_brief.silent ? 'silent push' : 'audible push'}</span>
 					</div>
 					{#if briefPreviewError}
 						<p class="text-xs text-danger-fg">{briefPreviewError}</p>
 					{:else if briefPreview?.has_content}
-						<div class="space-y-1 font-mono text-xs whitespace-pre-wrap text-foreground">
-							<div class="font-semibold">🌅 {briefPreview.title}</div>
-							<div class="text-muted-foreground">{briefPreview.body}</div>
+						<div class="space-y-1.5 rounded-lg border border-border/70 bg-card/60 p-3 text-xs text-foreground">
+							<div class="text-[11px] text-muted-foreground">
+								🤖 <strong class="text-foreground">AI-Tracker</strong> · <em>Morning Brief</em>
+							</div>
+							<div class="font-semibold text-foreground">🌅 {briefPreview.title}</div>
+							<div class="space-y-0.5 pt-1">
+								{#each previewLines as line, idx (idx)}
+									{#if line.kind === 'blank'}
+										<div class="h-2"></div>
+									{:else if line.kind === 'header'}
+										<div class="pt-0.5 font-semibold text-foreground">
+											{line.icon} {line.bold}
+										</div>
+									{:else if line.kind === 'bar'}
+										<div class={line.indented ? 'pl-3' : ''}>
+											<code class="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground">{line.code}</code>
+											{#if line.rest}
+												<span class="text-muted-foreground"> · {line.rest}</span>
+											{/if}
+										</div>
+									{:else if line.kind === 'plan'}
+										<div class="text-[11px] text-muted-foreground {line.indented ? 'pl-3' : ''}">
+											↳ {#if line.bold}<strong class="text-foreground">{line.bold}</strong> {/if}{line.rest}
+										</div>
+									{:else if line.kind === 'bullet'}
+										<div class={line.indented ? 'pl-3' : ''}>
+											• <strong class="text-foreground">{line.bold}</strong>{#if line.rest}<span class="text-muted-foreground"> {line.rest}</span>{/if}
+										</div>
+									{:else if line.kind === 'callout'}
+										<div class="mt-1 border-l-2 border-accent/60 bg-surface/80 px-2 py-1 text-[11px] text-muted-foreground">
+											{line.rest}
+										</div>
+									{:else}
+										<div class="text-muted-foreground {line.indented ? 'pl-3' : ''}">{line.rest}</div>
+									{/if}
+								{/each}
+							</div>
 						</div>
 					{:else}
 						<p class="text-xs text-muted-foreground">No matching active provider snapshots to preview yet.</p>
@@ -746,6 +853,29 @@
 					</div>
 				</div>
 			</Card>
+			{/if}
+			{#if settingsSection !== 'ratios' && (dirty || saveState === 'error')}
+				<div class="sticky bottom-3 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card/95 px-4 py-2.5 shadow-lg backdrop-blur">
+					<span class="text-xs text-muted-foreground">
+						{#if saveState === 'error'}
+							<span class="font-medium text-danger-fg">{saveError || 'Fix validation errors to save.'}</span>
+						{:else if saving}
+							Saving changes to database…
+						{:else}
+							You have unsaved changes (auto-saving shortly).
+						{/if}
+					</span>
+					<div class="flex items-center gap-2">
+						{#if onDiscard}
+							<Button variant="ghost" size="sm" onclick={onDiscard} disabled={saving}>
+								Discard
+							</Button>
+						{/if}
+						<Button type="submit" size="sm" disabled={saving}>
+							{saving ? 'Saving…' : 'Save Now'}
+						</Button>
+					</div>
+				</div>
 			{/if}
 		</form>
 

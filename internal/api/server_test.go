@@ -959,3 +959,115 @@ func TestSpecialResetsEndpointsAndReclassification(t *testing.T) {
 		t.Fatalf("unexpected PATCH response: %+v", patchResp)
 	}
 }
+
+type captureNotifier struct {
+	titles []string
+	bodies []string
+}
+
+func (c *captureNotifier) Send(_ context.Context, title, body string) error {
+	c.titles = append(c.titles, title)
+	c.bodies = append(c.bodies, body)
+	return nil
+}
+
+func TestSettingsPersistenceAndDetailedMorningBriefSend(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "persist.db")
+	s, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.Telegram.BotToken = "secret-bot-token"
+	cfg.Telegram.ChatID = "55555"
+	cfg.Telegram.Enabled = true
+	if err := SeedDemoData(s, cfg, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	capNotif := &captureNotifier{}
+	var srv *Server
+	eng := alerts.NewEngine(s, func() *config.Config {
+		if srv != nil {
+			return srv.GetConfig()
+		}
+		return cfg
+	}, capNotif)
+	srv = NewServer(cfg, s, nil, eng, metrics.NewExporter(), t.TempDir())
+	handler := srv.Handler()
+
+	// 1. PUT /api/v1/settings persists detailed layout and quiet_hours to SQLite.
+	reqGet := httptest.NewRequest(http.MethodGet, "/api/v1/settings", nil)
+	recGet := httptest.NewRecorder()
+	handler.ServeHTTP(recGet, reqGet)
+	var rs config.RuntimeSettings
+	if err := json.Unmarshal(recGet.Body.Bytes(), &rs); err != nil {
+		t.Fatal(err)
+	}
+	rs.QuietHours = config.HoursWindow{StartHour: 23, EndHour: 8}
+	rs.Alerts.MorningBrief.Format = "detailed"
+	rs.Alerts.MorningBrief.Silent = false
+
+	bodyBytes, _ := json.Marshal(rs)
+	reqPut := httptest.NewRequest(http.MethodPut, "/api/v1/settings", bytes.NewReader(bodyBytes))
+	recPut := httptest.NewRecorder()
+	handler.ServeHTTP(recPut, reqPut)
+	if recPut.Code != http.StatusOK {
+		t.Fatalf("expected 200 PUT settings, got %d body=%s", recPut.Code, recPut.Body.String())
+	}
+
+	// Invalid PUT must reject with 400 and leave persisted/in-memory detailed format intact.
+	reqBad := httptest.NewRequest(http.MethodPut, "/api/v1/settings", bytes.NewBufferString(`{"alerts":{"morning_brief":{"format":"invalid"}}}`))
+	recBad := httptest.NewRecorder()
+	handler.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid PUT settings, got %d", recBad.Code)
+	}
+	if srv.GetConfig().Alerts.MorningBrief.Format != "detailed" {
+		t.Fatalf("invalid PUT mutated in-memory format: %q", srv.GetConfig().Alerts.MorningBrief.Format)
+	}
+
+	// 2. Sending morning brief with empty body uses persisted detailed format (includes progress bars).
+	reqSend := httptest.NewRequest(http.MethodPost, "/api/v1/alerts/morning-brief", nil)
+	recSend := httptest.NewRecorder()
+	handler.ServeHTTP(recSend, reqSend)
+	if recSend.Code != http.StatusOK {
+		t.Fatalf("expected 200 morning-brief send, got %d body=%s", recSend.Code, recSend.Body.String())
+	}
+	if len(capNotif.bodies) != 1 || !strings.Contains(capNotif.bodies[0], "█") {
+		t.Fatalf("expected progress bars in detailed morning brief, got: %+v", capNotif.bodies)
+	}
+
+	// 3. Explicit override body in POST /api/v1/alerts/morning-brief is respected immediately.
+	reqOverride := httptest.NewRequest(http.MethodPost, "/api/v1/alerts/morning-brief", bytes.NewBufferString(`{"format":"compact"}`))
+	recOverride := httptest.NewRecorder()
+	handler.ServeHTTP(recOverride, reqOverride)
+	if recOverride.Code != http.StatusOK {
+		t.Fatalf("expected 200 morning-brief override send, got %d body=%s", recOverride.Code, recOverride.Body.String())
+	}
+	if len(capNotif.bodies) != 2 || strings.Contains(capNotif.bodies[1], "█") {
+		t.Fatalf("expected compact override without bars, got: %q", capNotif.bodies[1])
+	}
+
+	// 4. Simulate full hub restart from SQLite and verify detailed layout & quiet hours persist.
+	restarted := config.DefaultConfig()
+	restarted.Telegram.BotToken = "secret-bot-token"
+	raw, found, err := s.LoadSettingRaw("runtime_settings")
+	if err != nil || !found {
+		t.Fatalf("expected runtime_settings in SQLite, found=%v err=%v", found, err)
+	}
+	if err := restarted.ApplyRuntimeSettingsJSON(raw, true); err != nil {
+		t.Fatalf("startup restore failed: %v", err)
+	}
+	if restarted.Alerts.MorningBrief.Format != "detailed" || restarted.Alerts.MorningBrief.Silent {
+		t.Fatalf("expected detailed non-silent morning_brief persisted across restart, got %+v", restarted.Alerts.MorningBrief)
+	}
+	if restarted.QuietHours.StartHour != 23 || restarted.QuietHours.EndHour != 8 {
+		t.Fatalf("expected quiet_hours 23-8 persisted across restart, got %+v", restarted.QuietHours)
+	}
+	if restarted.Telegram.BotToken != "secret-bot-token" {
+		t.Fatal("expected BotToken preserved across restart")
+	}
+}

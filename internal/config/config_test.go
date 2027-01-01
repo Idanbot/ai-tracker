@@ -116,3 +116,74 @@ func TestInvalidJitterFailsValidation(t *testing.T) {
 		t.Fatal("expected validation error for jitter max < min")
 	}
 }
+
+func TestApplyRuntimeSettingsJSONUpgradeAndPersistence(t *testing.T) {
+	// Simulate upgrading from an older DB snapshot missing morning_brief, new provider fields,
+	// and saved before Telegram env vars were configured.
+	cfg := DefaultConfig()
+	cfg.Telegram.BotToken = "env-secret-token"
+	cfg.Telegram.ChatID = "987654"
+	cfg.Telegram.Enabled = true
+
+	legacyJSON := `{
+		"timezone": "America/New_York",
+		"active_hours": {"start_hour": 0, "end_hour": 0},
+		"telegram": {"enabled": false, "chat_id": ""},
+		"alerts": {
+			"warn_5h_pct": 80,
+			"crit_5h_pct": 95
+		},
+		"providers": {
+			"antigravity": {
+				"enabled": true,
+				"monthly_price_usd": 5.7
+			},
+			"opencode": {
+				"enabled": true,
+				"monthly_price_usd": 10
+			}
+		}
+	}`
+
+	if err := cfg.ApplyRuntimeSettingsJSON([]byte(legacyJSON), true); err != nil {
+		t.Fatalf("startup restore failed: %v", err)
+	}
+	if cfg.Timezone != "America/New_York" {
+		t.Fatalf("expected persisted timezone preserved, got %q", cfg.Timezone)
+	}
+	if cfg.ActiveHours.EndHour != 24 {
+		t.Fatalf("expected invalid legacy active_hours {0,0} restored to default, got %+v", cfg.ActiveHours)
+	}
+	if cfg.Telegram.ChatID != "987654" || !cfg.Telegram.Enabled || cfg.Telegram.BotToken != "env-secret-token" {
+		t.Fatalf("expected env telegram credentials preserved across empty legacy DB row, got %+v", cfg.Telegram)
+	}
+	if cfg.Alerts.Warn5hPct != 80 || cfg.Alerts.Crit5hPct != 95 {
+		t.Fatalf("expected persisted thresholds preserved, got warn=%v crit=%v", cfg.Alerts.Warn5hPct, cfg.Alerts.Crit5hPct)
+	}
+	if !cfg.Alerts.EnableSpecialResetAlerts || !cfg.Alerts.MorningBrief.Enabled || cfg.Alerts.MorningBrief.Format != "compact" {
+		t.Fatalf("expected newly added alert defaults preserved, got %+v", cfg.Alerts)
+	}
+	if cfg.Providers["antigravity"].MonthlyPriceUSD != 5.7 || cfg.Providers["antigravity"].CLIBinary != "agy" || cfg.Providers["antigravity"].ReleasesURL == "" {
+		t.Fatalf("expected provider metadata merged with persisted price, got %+v", cfg.Providers["antigravity"])
+	}
+	if cfg.Providers["opencode"].FiveHourSharePct != 20 || cfg.Providers["opencode"].WeeklySharePct != 50 {
+		t.Fatalf("expected opencode default ratios preserved when omitted from legacy JSON, got %+v", cfg.Providers["opencode"])
+	}
+
+	// Strict PUT mode updates morning_brief.format = "detailed" and rejects invalid input.
+	putJSON := `{"alerts":{"morning_brief":{"format":"detailed","silent":false}}}`
+	if err := cfg.ApplyRuntimeSettingsJSON([]byte(putJSON), false); err != nil {
+		t.Fatalf("PUT morning_brief format detailed failed: %v", err)
+	}
+	if cfg.Alerts.MorningBrief.Format != "detailed" || cfg.Alerts.MorningBrief.Silent {
+		t.Fatalf("expected detailed non-silent morning brief, got %+v", cfg.Alerts.MorningBrief)
+	}
+	if cfg.Clone().Alerts.MorningBrief.Providers == nil {
+		t.Fatal("expected Clone() to keep MorningBrief.Providers non-nil")
+	}
+
+	badJSON := `{"alerts":{"morning_brief":{"format":"bogus"}}}`
+	if err := cfg.ApplyRuntimeSettingsJSON([]byte(badJSON), false); err == nil {
+		t.Fatal("expected strict PUT validation error for bogus morning_brief.format")
+	}
+}
