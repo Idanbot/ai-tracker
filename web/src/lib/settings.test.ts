@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	normalizeSettings,
+	parseTelegramPreviewBlocks,
 	parseTelegramPreviewLines,
 	serializeSettings,
 	validateSettingsForSave
@@ -51,7 +52,7 @@ function makeSettings(): RuntimeSettings {
 				schedule_mode: 'quiet_end',
 				custom_time: '09:00',
 				delay_minutes: 0,
-				format: 'detailed',
+				format: 'executive',
 				silent: true,
 				merge_overnight_alerts: true,
 				hide_inactive_buckets: true,
@@ -94,12 +95,15 @@ describe('settings normalization and validation', () => {
 		expect(norm.alerts.morning_brief.providers).toEqual([]);
 		expect(norm.providers.codex.poll_interval_minutes).toBe(0);
 		expect(norm.providers.codex.five_hour_share_pct).toBe(0);
-		expect(serializeSettings(norm)).toContain('"format":"detailed"');
+		expect(serializeSettings(norm)).toContain('"format":"executive"');
 	});
 
-	it('accepts valid settings and rejects mid-edit empty/invalid fields cleanly', () => {
-		const valid = normalizeSettings(makeSettings());
-		expect(validateSettingsForSave(valid)).toBeNull();
+	it('accepts all 5 telegram styles and rejects mid-edit empty/invalid fields cleanly', () => {
+		for (const fmt of ['executive', 'color_blocks', 'cards', 'detailed', 'compact'] as const) {
+			const valid = normalizeSettings(makeSettings());
+			valid.alerts.morning_brief.format = fmt;
+			expect(validateSettingsForSave(valid)).toBeNull();
+		}
 
 		const badTime = normalizeSettings(makeSettings());
 		badTime.alerts.morning_brief.custom_time = '9:0';
@@ -115,25 +119,48 @@ describe('settings normalization and validation', () => {
 		expect(validateSettingsForSave(badJitter)).toMatch(/Jitter max/);
 	});
 
-	it('parses Telegram preview lines into structured rich parts', () => {
+	it('parses Telegram preview lines and grouped card/expandable blocks across styles', () => {
 		const body = [
-			'🔷 Codex Plus',
-			'5h [██████████] 100% · resets in 3h32m',
-			'↳ Wk plan (<5%): ~5×5h blocks',
-			'💡 Ready to code.'
+			'📊 🔴 1 capped · 🟢 1 ready',
+			'',
+			'🔴 Codex Plus · 5h 100% (3h32m)',
+			'🟩🟩⬜⬜⬜ Wk  27% · 73% left · 6d14h',
+			'',
+			'┃ 🟢 Google AI Pro',
+			'┃ Wk ▰▰▰▰▰▰▱▱▱▱  55% · 45% left',
+			'',
+			'▸ 📊 Burn Plans & Coding Hours',
+			'▸ • Codex Plus: ~5×5h · 21h span'
 		].join('\n');
-		const parts = parseTelegramPreviewLines(body);
-		expect(parts[0]).toMatchObject({ kind: 'header', icon: '🔷', bold: 'Codex Plus' });
-		expect(parts[1]).toMatchObject({
+
+		const blocks = parseTelegramPreviewBlocks(body);
+		expect(blocks[0]).toMatchObject({ kind: 'line', line: { kind: 'summary' } });
+		expect(blocks[2]).toMatchObject({
+			kind: 'line',
+			line: { kind: 'header', icon: '🔴', bold: 'Codex Plus', code: '5h 100%', rest: '(3h32m)' }
+		});
+		expect(blocks[3]).toMatchObject({
+			kind: 'line',
+			line: { kind: 'color_bar', bars: '🟩🟩⬜⬜⬜', code: 'Wk  27%', rest: '73% left · 6d14h' }
+		});
+		expect(blocks[5]).toMatchObject({
+			kind: 'card',
+			lines: [
+				{ kind: 'header', icon: '🟢', bold: 'Google AI Pro' },
+				{ kind: 'bar', code: 'Wk ▰▰▰▰▰▰▱▱▱▱  55%', rest: '45% left' }
+			]
+		});
+		expect(blocks[7]).toMatchObject({
+			kind: 'expandable',
+			headerBold: '📊 Burn Plans & Coding Hours',
+			lines: [{ kind: 'bullet', bold: 'Codex Plus:', rest: '~5×5h · 21h span' }]
+		});
+
+		const classic = parseTelegramPreviewLines('5h [██████████] 100% · resets in 3h32m');
+		expect(classic[0]).toMatchObject({
 			kind: 'bar',
 			code: '5h [██████████] 100%',
 			rest: 'resets in 3h32m'
 		});
-		expect(parts[2]).toMatchObject({
-			kind: 'plan',
-			bold: 'Wk plan (<5%):',
-			rest: '~5×5h blocks'
-		});
-		expect(parts[3]).toMatchObject({ kind: 'callout', rest: '💡 Ready to code.' });
 	});
 });

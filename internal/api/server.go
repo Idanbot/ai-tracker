@@ -710,9 +710,13 @@ func (s *Server) handleTestAlert(w http.ResponseWriter, r *http.Request) {
 		pushMode = "silent"
 	}
 	sched := alerts.MorningBriefScheduledTime(cfg, now).Format("15:04")
+	sampleLine := alerts.FormatQuotaLine(mb.Format, "5h", 72, "sample meter")
+	if mb.Format == "cards" {
+		sampleLine = "┃ " + sampleLine
+	}
 	body := fmt.Sprintf(
-		"Outbound Telegram alerting is configured and ready.\n5h [███████░░░]  70%% · sample progress bar\nMorning brief: %s · %s · %s (%s)\nQuiet hours: %02d:00–%02d:00",
-		mb.Format, pushMode, sched, cfg.Timezone,
+		"Outbound Telegram alerting is configured and ready.\n%s\nStyle: %s\nMorning brief: %s · %s (%s)\nQuiet hours: %02d:00–%02d:00",
+		sampleLine, mb.Format, pushMode, sched, cfg.Timezone,
 		cfg.QuietHours.StartHour, cfg.QuietHours.EndHour,
 	)
 	status, err := s.alerts.Dispatch(

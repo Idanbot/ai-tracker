@@ -511,6 +511,7 @@ func (e *Engine) nextExpectedResetWithin(cfg *config.Config, now time.Time, excl
 func (e *Engine) EvaluateSnapshot(ctx context.Context, now time.Time, snap store.QuotaSnapshot, est5h, estWeekly float64, plan analytics.WeeklyPlan) {
 	cfg := e.getConfig()
 	ac := cfg.Alerts
+	style := ac.MorningBrief.Format
 	display := e.displayName(cfg, snap.Provider)
 	window5Key := quantizeTimeKey(snap.Reset5hAt, 30*time.Minute)
 	windowWKey := quantizeTimeKey(snap.ResetWeeklyAt, 6*time.Hour)
@@ -563,7 +564,7 @@ func (e *Engine) EvaluateSnapshot(ctx context.Context, now time.Time, snap store
 
 	if shouldEmitIdle {
 		idleLines := []string{
-			formatBarLine("Wk", 100-plan.RemainingWeeklyPct, fmt.Sprintf("%.0f%% left", plan.RemainingWeeklyPct)),
+			FormatQuotaLine(style, "Wk", 100-plan.RemainingWeeklyPct, fmt.Sprintf("%.0f%% left", plan.RemainingWeeklyPct)),
 			fmt.Sprintf("Bucket: %s (under %.0f%% across %d 5h cycles)", snap.BucketGroup, idleThresh, idleStreak),
 			"💡 Muted until active usage resumes.",
 		}
@@ -571,7 +572,7 @@ func (e *Engine) EvaluateSnapshot(ctx context.Context, now time.Time, snap store
 			fmt.Sprintf("%s:%s:idle_unused:%s:%d", snap.Provider, snap.BucketGroup, windowWKey, idleStreak),
 			snap.Provider, "idle_unused", "info",
 			fmt.Sprintf("[%s] Idle for %d 5h cycles — %.0f%% weekly left", display, idleStreak, plan.RemainingWeeklyPct),
-			strings.Join(idleLines, "\n"),
+			formatAlertBodyForStyle(style, idleLines),
 			DispatchOptions{BucketGroup: snap.BucketGroup})
 		if status != "muted" && status != "cooldown" {
 			e.mu.Lock()
@@ -593,18 +594,18 @@ func (e *Engine) EvaluateSnapshot(ctx context.Context, now time.Time, snap store
 			if snap.Reset5hAt != nil && snap.Reset5hAt.After(now) {
 				suffix5 = "resets in " + formatCountdown(snap.Reset5hAt.Sub(now))
 			}
-			lines := []string{formatBarLine("5h", est5h, suffix5)}
+			lines := []string{FormatQuotaLine(style, "5h", est5h, suffix5)}
 			if snap.HasWeeklyWindow {
 				wMeta := fmt.Sprintf("%.0f%% left", 100-estWeekly)
 				if snap.ResetWeeklyAt != nil && snap.ResetWeeklyAt.After(now) {
 					wMeta += " · " + formatCountdown(snap.ResetWeeklyAt.Sub(now))
 				}
-				lines = append(lines, formatBarLine("Wk", estWeekly, wMeta))
+				lines = append(lines, FormatQuotaLine(style, "Wk", estWeekly, wMeta))
 			}
 			if snap.BucketGroup != "" && snap.BucketGroup != snap.Provider {
 				lines = append(lines, "Bucket: "+snap.BucketGroup)
 			}
-			return strings.Join(lines, "\n")
+			return formatAlertBodyForStyle(style, lines)
 		}
 		if est5h >= ac.Crit5hPct {
 			_, _ = e.dispatchWithOptions(ctx, now,
@@ -629,7 +630,7 @@ func (e *Engine) EvaluateSnapshot(ctx context.Context, now time.Time, snap store
 		if snap.ResetWeeklyAt != nil && snap.ResetWeeklyAt.After(now) {
 			wMeta += " · resets in " + formatCountdown(snap.ResetWeeklyAt.Sub(now))
 		}
-		lines := []string{formatBarLine("Wk", estWeekly, wMeta)}
+		lines := []string{FormatQuotaLine(style, "Wk", estWeekly, wMeta)}
 		if snap.Has5hWindow {
 			s5 := "ready"
 			if est5h >= 1 {
@@ -638,7 +639,7 @@ func (e *Engine) EvaluateSnapshot(ctx context.Context, now time.Time, snap store
 					s5 = "resets in " + formatCountdown(snap.Reset5hAt.Sub(now))
 				}
 			}
-			lines = append(lines, formatBarLine("5h", est5h, s5))
+			lines = append(lines, FormatQuotaLine(style, "5h", est5h, s5))
 		}
 		if snap.BucketGroup != "" && snap.BucketGroup != snap.Provider {
 			lines = append(lines, "Bucket: "+snap.BucketGroup)
@@ -647,7 +648,7 @@ func (e *Engine) EvaluateSnapshot(ctx context.Context, now time.Time, snap store
 			fmt.Sprintf("%s:%s:warn_w:%s", snap.Provider, snap.BucketGroup, windowWKey),
 			snap.Provider, "threshold_weekly_warn", "warning",
 			fmt.Sprintf("[%s] Weekly quota at %.0f%%", display, estWeekly),
-			strings.Join(lines, "\n"),
+			formatAlertBodyForStyle(style, lines),
 			DispatchOptions{BucketGroup: snap.BucketGroup})
 	}
 
@@ -658,13 +659,13 @@ func (e *Engine) EvaluateSnapshot(ctx context.Context, now time.Time, snap store
 		if snap.ResetMonthlyAt != nil && snap.ResetMonthlyAt.After(now) {
 			mMeta += " · resets in " + formatCountdown(snap.ResetMonthlyAt.Sub(now))
 		}
-		lines := []string{formatBarLine("Mo", snap.UsedMonthlyPct, mMeta)}
+		lines := []string{FormatQuotaLine(style, "Mo", snap.UsedMonthlyPct, mMeta)}
 		if snap.HasWeeklyWindow {
 			wMeta := fmt.Sprintf("%.0f%% left", 100-estWeekly)
 			if snap.ResetWeeklyAt != nil && snap.ResetWeeklyAt.After(now) {
 				wMeta += " · " + formatCountdown(snap.ResetWeeklyAt.Sub(now))
 			}
-			lines = append(lines, formatBarLine("Wk", estWeekly, wMeta))
+			lines = append(lines, FormatQuotaLine(style, "Wk", estWeekly, wMeta))
 		}
 		if snap.BucketGroup != "" && snap.BucketGroup != snap.Provider {
 			lines = append(lines, "Bucket: "+snap.BucketGroup)
@@ -673,14 +674,14 @@ func (e *Engine) EvaluateSnapshot(ctx context.Context, now time.Time, snap store
 			fmt.Sprintf("%s:%s:warn_m:%s", snap.Provider, snap.BucketGroup, windowMKey),
 			snap.Provider, "threshold_monthly_warn", "warning",
 			fmt.Sprintf("[%s] Monthly quota at %.0f%%", display, snap.UsedMonthlyPct),
-			strings.Join(lines, "\n"),
+			formatAlertBodyForStyle(style, lines),
 			DispatchOptions{BucketGroup: snap.BucketGroup})
 	}
 
 	// 48h underutilization planner alert
 	if plan.UnderutilizationRisk && snap.HasWeeklyWindow {
 		wMeta := fmt.Sprintf("%.1f%% left · resets in %.0fh", plan.RemainingWeeklyPct, plan.HoursUntilWeeklyReset)
-		lines := []string{formatBarLine("Wk", 100-plan.RemainingWeeklyPct, wMeta)}
+		lines := []string{FormatQuotaLine(style, "Wk", 100-plan.RemainingWeeklyPct, wMeta)}
 		if plan.Has5hPlanner {
 			bandStr := fmt.Sprintf("%.1f%%/5h", plan.LearnedWeeklyPctPer5h)
 			if plan.Ratio5hToWeekly != nil && plan.Ratio5hToWeekly.HighPct > plan.Ratio5hToWeekly.LowPct {
@@ -704,21 +705,21 @@ func (e *Engine) EvaluateSnapshot(ctx context.Context, now time.Time, snap store
 			fmt.Sprintf("%s:%s:underuse_%dh:%s", snap.Provider, snap.BucketGroup, ac.WeeklyUnderuseLeadHours, windowWKey),
 			snap.Provider, "weekly_48h_underuse", "warning",
 			fmt.Sprintf("[%s] Unused weekly quota — %.0f%% left", display, plan.RemainingWeeklyPct),
-			strings.Join(lines, "\n"), DispatchOptions{BucketGroup: snap.BucketGroup})
+			formatAlertBodyForStyle(style, lines), DispatchOptions{BucketGroup: snap.BucketGroup})
 	}
 
 	// Start-the-clock nudge (never double-nag after idle_unused).
 	if ac.EnableStartClockNudge && plan.StartClockNudge && !alreadyIdleNotified {
 		dayKey := now.In(cfg.Location()).Format("2006-01-02")
 		nudgeLines := []string{
-			formatBarLine("Wk", 100-plan.RemainingWeeklyPct, fmt.Sprintf("%.0f%% left", plan.RemainingWeeklyPct)),
+			FormatQuotaLine(style, "Wk", 100-plan.RemainingWeeklyPct, fmt.Sprintf("%.0f%% left", plan.RemainingWeeklyPct)),
 			"💡 Send a quick prompt now to start the 5h clock and fit an extra cycle today.",
 		}
 		status, _ := e.dispatchWithOptions(ctx, now,
 			fmt.Sprintf("%s:%s:start_clock:%s", snap.Provider, snap.BucketGroup, dayKey),
 			snap.Provider, "start_clock_nudge", "info",
 			fmt.Sprintf("[%s] 5h window idle & full", display),
-			strings.Join(nudgeLines, "\n"),
+			formatAlertBodyForStyle(style, nudgeLines),
 			DispatchOptions{BucketGroup: snap.BucketGroup})
 		if status != "muted" && status != "cooldown" {
 			e.mu.Lock()
@@ -737,6 +738,7 @@ func (e *Engine) EvaluateSnapshot(ctx context.Context, now time.Time, snap store
 func (e *Engine) HandlePollEvent(ctx context.Context, now time.Time, provider string, rec analytics.ReconciliationResult, health store.ProviderHealth) {
 	cfg := e.getConfig()
 	ac := cfg.Alerts
+	style := ac.MorningBrief.Format
 	display := e.displayName(cfg, provider)
 
 	if health.CircuitOpen && !health.AuthOK {
@@ -786,7 +788,7 @@ func (e *Engine) HandlePollEvent(ctx context.Context, now time.Time, provider st
 			if key == "none" {
 				key = now.UTC().Format("2006-01-02")
 			}
-			lines := []string{formatBarLine("Wk", ev.NewWeeklyUsedPct, "fresh weekly allowance ready")}
+			lines := []string{FormatQuotaLine(style, "Wk", ev.NewWeeklyUsedPct, "fresh weekly allowance ready")}
 			if ev.PrevWeeklyUsedPct > 0 {
 				lines = append(lines, fmt.Sprintf("Previous peak: %.0f%% (%s)", ev.PrevWeeklyUsedPct, ev.BucketGroup))
 			} else if ev.BucketGroup != "" && ev.BucketGroup != provider {
@@ -798,7 +800,7 @@ func (e *Engine) HandlePollEvent(ctx context.Context, now time.Time, provider st
 			e.dispatchResetGrouped(ctx, cfg, now,
 				fmt.Sprintf("%s:%s:reset_weekly:%s", provider, ev.BucketGroup, key),
 				provider, ev.BucketGroup, "reset_weekly", "info",
-				fmt.Sprintf("[%s] Weekly quota reset", display), strings.Join(lines, "\n"))
+				fmt.Sprintf("[%s] Weekly quota reset", display), formatAlertBodyForStyle(style, lines))
 		}
 
 		if ev.MonthlyReset && handledLargestWindow != "monthly" && ac.EnableWeeklyMonthlyReset {
@@ -806,7 +808,7 @@ func (e *Engine) HandlePollEvent(ctx context.Context, now time.Time, provider st
 			if key == "none" {
 				key = now.UTC().Format("2006-01")
 			}
-			lines := []string{formatBarLine("Mo", ev.NewMonthlyUsedPct, "fresh monthly allowance ready")}
+			lines := []string{FormatQuotaLine(style, "Mo", ev.NewMonthlyUsedPct, "fresh monthly allowance ready")}
 			if ev.BucketGroup != "" && ev.BucketGroup != provider {
 				lines = append(lines, "Bucket: "+ev.BucketGroup)
 			}
@@ -814,7 +816,7 @@ func (e *Engine) HandlePollEvent(ctx context.Context, now time.Time, provider st
 				fmt.Sprintf("%s:%s:reset_monthly:%s", provider, ev.BucketGroup, key),
 				provider, ev.BucketGroup, "reset_monthly", "info",
 				fmt.Sprintf("[%s] Monthly quota reset", display),
-				strings.Join(lines, "\n"))
+				formatAlertBodyForStyle(style, lines))
 		}
 
 		if ev.FiveHourReset && ac.Enable5hReset {
@@ -827,10 +829,10 @@ func (e *Engine) HandlePollEvent(ctx context.Context, now time.Time, provider st
 				slot = now.UTC().Truncate(time.Hour).Format("2006-01-02T15")
 			}
 			if ev.Prev5hUsedPct >= ac.FastUnblockThresholdPct {
-				fastBody := strings.Join([]string{
-					formatBarLine("5h", ev.New5hUsedPct, "ready to code"),
+				fastBody := formatAlertBodyForStyle(style, []string{
+					FormatQuotaLine(style, "5h", ev.New5hUsedPct, "ready to code"),
 					fmt.Sprintf("Previous peak: %.0f%% (%s)", ev.Prev5hUsedPct, ev.BucketGroup),
-				}, "\n")
+				})
 				_, _ = e.dispatchWithOptions(ctx, now,
 					fmt.Sprintf("%s:%s:reset_5h_fast:%s", provider, ev.BucketGroup, slot),
 					provider, "reset_5h_fast", "warning",
@@ -840,10 +842,10 @@ func (e *Engine) HandlePollEvent(ctx context.Context, now time.Time, provider st
 				_, _ = e.FlushPending(ctx, now)
 				continue
 			}
-			resetBody := strings.Join([]string{
-				formatBarLine("5h", ev.New5hUsedPct, "full capacity available"),
+			resetBody := formatAlertBodyForStyle(style, []string{
+				FormatQuotaLine(style, "5h", ev.New5hUsedPct, "full capacity available"),
 				fmt.Sprintf("Previous peak: %.0f%% (%s)", ev.Prev5hUsedPct, ev.BucketGroup),
-			}, "\n")
+			})
 			e.dispatchResetGrouped(ctx, cfg, now,
 				fmt.Sprintf("%s:%s:reset_5h:%s", provider, ev.BucketGroup, slot),
 				provider, ev.BucketGroup, "reset_5h", "info",
@@ -883,11 +885,12 @@ func (e *Engine) recordIdleReset(ctx context.Context, cfg *config.Config, now ti
 		return
 	}
 	weekKey := quantizeTimeKey(snap.ResetWeeklyAt, 6*time.Hour)
-	idleBody := strings.Join([]string{
-		formatBarLine("Wk", snap.UsedWeeklyPct, fmt.Sprintf("%.0f%% left", remWeekly)),
+	style := ac.MorningBrief.Format
+	idleBody := formatAlertBodyForStyle(style, []string{
+		FormatQuotaLine(style, "Wk", snap.UsedWeeklyPct, fmt.Sprintf("%.0f%% left", remWeekly)),
 		fmt.Sprintf("Bucket: %s (under %.0f%% across %d 5h cycles)", bucketGroup, ac.Idle5hThresholdPct, streak),
 		"💡 Muted until active usage resumes.",
-	}, "\n")
+	})
 	status, _ := e.dispatchWithOptions(ctx, now,
 		fmt.Sprintf("%s:%s:idle_unused:%s:%d", provider, bucketGroup, weekKey, streak),
 		provider, "idle_unused", "info",
@@ -1012,7 +1015,8 @@ func (e *Engine) NotifyMonthlyReset(ctx context.Context, now time.Time, provider
 	display := e.displayName(cfg, provider)
 	monthKey := localNow.Format("2006-01")
 	idleNote, wasIdle := e.consumeIdleForPeriodReset(provider, "", now, false)
-	lines := []string{formatBarLine("Mo", 0, "billing cycle reset")}
+	style := cfg.Alerts.MorningBrief.Format
+	lines := []string{FormatQuotaLine(style, "Mo", 0, "billing cycle reset")}
 	if wasIdle {
 		lines = append(lines, "Status: fresh cycle"+idleNote)
 	}
@@ -1020,7 +1024,7 @@ func (e *Engine) NotifyMonthlyReset(ctx context.Context, now time.Time, provider
 		fmt.Sprintf("%s:reset_monthly:%s", provider, monthKey),
 		provider, "", "reset_monthly", "info",
 		fmt.Sprintf("[%s] Monthly billing cycle reset", display),
-		strings.Join(lines, "\n"))
+		formatAlertBodyForStyle(style, lines))
 }
 
 // NotifyCLIUpdate sends a deduplicated alert when a newer CLI version is available on the hub host.
@@ -1066,6 +1070,7 @@ func (e *Engine) NotifyHostCLIUpdate(ctx context.Context, now time.Time, provide
 }
 
 func (e *Engine) dispatchSpecialResetAlert(ctx context.Context, now time.Time, display string, sr store.SpecialResetEvent) {
+	style := e.getConfig().Alerts.MorningBrief.Format
 	var rule, sev, title, body string
 	win := sr.WindowType
 	if win == "" {
@@ -1075,7 +1080,7 @@ func (e *Engine) dispatchSpecialResetAlert(ctx context.Context, now time.Time, d
 	if win == "monthly" {
 		winLabel = "Mo"
 	}
-	dropLine := formatBarLine(winLabel, sr.NewUsedPct, fmt.Sprintf("dropped from %.0f%% (+%.0f%% freed)", sr.PrevUsedPct, sr.FreedPct))
+	dropLine := FormatQuotaLine(style, winLabel, sr.NewUsedPct, fmt.Sprintf("dropped from %.0f%% (+%.0f%% freed)", sr.PrevUsedPct, sr.FreedPct))
 
 	switch sr.ResetKind {
 	case analytics.SpecialResetUserCredit:
@@ -1093,25 +1098,25 @@ func (e *Engine) dispatchSpecialResetAlert(ctx context.Context, now time.Time, d
 			lines = append(lines, fmt.Sprintf("Bucket: %s (%s window)", sr.BucketGroup, win))
 		}
 		lines = append(lines, "Credits: "+creditDetail)
-		body = strings.Join(lines, "\n")
+		body = formatAlertBodyForStyle(style, lines)
 	case analytics.SpecialResetGoodwill:
 		rule = "reset_goodwill"
 		sev = "warning"
 		title = fmt.Sprintf("[%s] Sudden goodwill reset! (%s)", display, win)
-		body = strings.Join([]string{
+		body = formatAlertBodyForStyle(style, []string{
 			dropLine,
 			fmt.Sprintf("Timing: %.1fh before scheduled %s reset (%s)", sr.EarlyByHours, win, sr.BucketGroup),
 			"💡 Fresh bonus capacity is ready now.",
-		}, "\n")
+		})
 	default:
 		rule = "reset_early_unscheduled"
 		sev = "warning"
 		title = fmt.Sprintf("[%s] Early unscheduled %s reset", display, win)
-		body = strings.Join([]string{
+		body = formatAlertBodyForStyle(style, []string{
 			dropLine,
 			fmt.Sprintf("Timing: %.1fh early (≥1h early, %s)", sr.EarlyByHours, sr.BucketGroup),
 			"💡 Open History → Special Resets to tag as goodwill or consumed credit.",
-		}, "\n")
+		})
 	}
 
 	dedupeKey := fmt.Sprintf("%s:%s:special_reset:%s:%d", sr.Provider, sr.BucketGroup, win, sr.TS.UTC().Unix())

@@ -160,8 +160,16 @@ func TestApplyRuntimeSettingsJSONUpgradeAndPersistence(t *testing.T) {
 	if cfg.Alerts.Warn5hPct != 80 || cfg.Alerts.Crit5hPct != 95 {
 		t.Fatalf("expected persisted thresholds preserved, got warn=%v crit=%v", cfg.Alerts.Warn5hPct, cfg.Alerts.Crit5hPct)
 	}
-	if !cfg.Alerts.EnableSpecialResetAlerts || !cfg.Alerts.MorningBrief.Enabled || cfg.Alerts.MorningBrief.Format != "compact" {
-		t.Fatalf("expected newly added alert defaults preserved, got %+v", cfg.Alerts)
+	if !cfg.Alerts.EnableSpecialResetAlerts || !cfg.Alerts.MorningBrief.Enabled || cfg.Alerts.MorningBrief.Format != "executive" {
+		t.Fatalf("expected newly added alert defaults preserved (format=executive), got %+v", cfg.Alerts)
+	}
+	for _, validFmt := range []string{"executive", "color_blocks", "cards", "detailed", "compact"} {
+		if err := cfg.ApplyRuntimeSettingsJSON([]byte(`{"alerts":{"morning_brief":{"format":"`+validFmt+`"}}}`), false); err != nil {
+			t.Fatalf("expected format %q valid, got err=%v", validFmt, err)
+		}
+		if cfg.Alerts.MorningBrief.Format != validFmt {
+			t.Fatalf("expected format %q, got %q", validFmt, cfg.Alerts.MorningBrief.Format)
+		}
 	}
 	if cfg.Providers["antigravity"].MonthlyPriceUSD != 5.7 || cfg.Providers["antigravity"].CLIBinary != "agy" || cfg.Providers["antigravity"].ReleasesURL == "" {
 		t.Fatalf("expected provider metadata merged with persisted price, got %+v", cfg.Providers["antigravity"])

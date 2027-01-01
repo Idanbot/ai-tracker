@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { AlertTriangle, Check, Plus, RefreshCw, RotateCcw, Send, Trash2 } from '@lucide/svelte';
+	import { AlertTriangle, Plus, RefreshCw, RotateCcw, Send, Trash2 } from '@lucide/svelte';
 	import { api } from '$lib/api';
 	import Badge from '$lib/components/ui/badge/Badge.svelte';
 	import Button from '$lib/components/ui/button/Button.svelte';
@@ -9,17 +9,16 @@
 	import Select from '$lib/components/ui/select/Select.svelte';
 	import Switch from '$lib/components/ui/switch/Switch.svelte';
 	import { formatRange } from '$lib/format';
-	import { parseTelegramPreviewLines } from '$lib/settings';
+	import { parseTelegramPreviewBlocks, type PreviewLinePart } from '$lib/settings';
 	import type { MorningBriefPreview, RatiosPayload, RuntimeSettings, UnpricedModel } from '$lib/types';
 
 	interface Props {
 		settings: RuntimeSettings | null;
 		unpricedModels: UnpricedModel[];
-		saving: boolean;
 		dirty?: boolean;
+		briefDirty?: boolean;
 		saveState?: 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
 		saveError?: string;
-		savedAt?: string;
 		onSave: (e: SubmitEvent) => void;
 		onDiscard?: () => void;
 		onSendMorningBrief: () => void;
@@ -36,11 +35,10 @@
 	let {
 		settings = $bindable(null),
 		unpricedModels,
-		saving,
 		dirty = false,
+		briefDirty = false,
 		saveState = 'idle',
 		saveError = '',
-		savedAt = '',
 		onSave,
 		onDiscard,
 		onSendMorningBrief,
@@ -63,14 +61,16 @@
 	let resettingBucket = $state('');
 	let settingsSection = $state<'general' | 'alerts' | 'providers' | 'pricing' | 'ratios'>('general');
 
-	const previewLines = $derived(
-		briefPreview?.body ? parseTelegramPreviewLines(briefPreview.body) : []
+	const previewBlocks = $derived(
+		briefPreview?.body ? parseTelegramPreviewBlocks(briefPreview.body) : []
 	);
-	const savedTimeLabel = $derived(
-		savedAt
-			? new Date(savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-			: ''
-	);
+	const styleLabels: Record<string, string> = {
+		executive: 'Executive Summary',
+		color_blocks: 'Color-Block Meters',
+		cards: 'Dashboard Cards',
+		detailed: 'Detailed (Monospace)',
+		compact: 'Compact'
+	};
 
 	async function loadRatios() {
 		ratiosLoading = true;
@@ -230,6 +230,65 @@
 	}
 </script>
 
+{#snippet renderPreviewLine(line: PreviewLinePart)}
+	{#if line.kind === 'blank'}
+		<div class="h-1.5"></div>
+	{:else if line.kind === 'summary'}
+		<div class="rounded-md bg-surface/90 px-2 py-1 text-[11px] font-semibold text-foreground">
+			{line.rest}
+		</div>
+	{:else if line.kind === 'header'}
+		<div class="flex flex-wrap items-center gap-1 pt-0.5 text-foreground">
+			<span class="font-semibold">{line.icon} {line.bold}</span>
+			{#if line.code}
+				<span class="text-muted-foreground">·</span>
+				<code class="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground">{line.code}</code>
+			{/if}
+			{#if line.rest}
+				<span class="text-muted-foreground">{line.rest}</span>
+			{/if}
+		</div>
+	{:else if line.kind === 'color_bar'}
+		<div class="flex flex-wrap items-center gap-1 {line.indented ? 'pl-3' : ''}">
+			{#if line.code && line.code2}
+				<code class="rounded bg-surface px-1 py-0.5 font-mono text-[11px] text-foreground">{line.code}</code>
+				<span class="tracking-tight">{line.bars}</span>
+				<code class="rounded bg-surface px-1 py-0.5 font-mono text-[11px] tabular-nums text-foreground">{line.code2}</code>
+			{:else}
+				<span class="tracking-tight">{line.bars}</span>
+				{#if line.code}
+					<code class="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-foreground">{line.code}</code>
+				{/if}
+			{/if}
+			{#if line.rest}
+				<span class="text-muted-foreground">· {line.rest}</span>
+			{/if}
+		</div>
+	{:else if line.kind === 'bar'}
+		<div class="flex flex-wrap items-center gap-1 {line.indented ? 'pl-3' : ''}">
+			{#if line.icon}<span>{line.icon}</span>{/if}
+			<code class="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground">{line.code}</code>
+			{#if line.rest}
+				<span class="text-muted-foreground">· {line.rest}</span>
+			{/if}
+		</div>
+	{:else if line.kind === 'plan'}
+		<div class="text-[11px] text-muted-foreground {line.indented ? 'pl-3' : ''}">
+			↳ {#if line.bold}<strong class="text-foreground">{line.bold}</strong> {/if}{line.rest}
+		</div>
+	{:else if line.kind === 'bullet'}
+		<div class={line.indented ? 'pl-3' : ''}>
+			• <strong class="text-foreground">{line.bold}</strong>{#if line.rest}<span class="text-muted-foreground"> {line.rest}</span>{/if}
+		</div>
+	{:else if line.kind === 'callout'}
+		<div class="mt-1 rounded-r-md border-l-2 border-accent/70 bg-surface/80 px-2.5 py-1 text-[11px] text-muted-foreground">
+			{line.rest}
+		</div>
+	{:else}
+		<div class="text-muted-foreground {line.indented ? 'pl-3' : ''}">{line.rest}</div>
+	{/if}
+{/snippet}
+
 <section aria-labelledby="settings-heading" class="space-y-3">
 	{#if settings}
 		<form class="space-y-4" onsubmit={onSave}>
@@ -311,31 +370,6 @@
 						</button>
 					</div>
 				</div>
-
-				{#if settingsSection !== 'ratios'}
-					<div class="flex flex-wrap items-center gap-2">
-						{#if saveState === 'saving' || saving}
-							<Badge variant="info">Saving…</Badge>
-						{:else if saveState === 'error'}
-							<Badge variant="danger">Save failed</Badge>
-						{:else if dirty}
-							<Badge variant="warning">Unsaved changes</Badge>
-						{:else if saveState === 'saved'}
-							<Badge variant="success">
-								<Check class="mr-0.5 inline h-3 w-3" aria-hidden="true" />
-								Saved{savedTimeLabel ? ` · ${savedTimeLabel}` : ''}
-							</Badge>
-						{/if}
-						{#if dirty && onDiscard}
-							<Button variant="ghost" size="sm" onclick={onDiscard} disabled={saving}>
-								Discard
-							</Button>
-						{/if}
-						<Button type="submit" size="sm" disabled={saving}>
-							{saving ? 'Saving…' : 'Save Settings'}
-						</Button>
-					</div>
-				{/if}
 			</div>
 
 			{#if saveState === 'error' && saveError}
@@ -415,7 +449,7 @@
 					</div>
 				</div>
 				<p class="text-[11px] text-muted-foreground">
-					Poll intervals accept 5–1440 minutes (with random jitter to avoid synchronized hits). Changes auto-save to SQLite and apply immediately without restarting the hub.
+					Poll intervals accept 5–1440 minutes (with random jitter to avoid synchronized hits). Click Save Settings in the header to persist to SQLite and apply immediately.
 				</p>
 			</Card>
 			{/if}
@@ -515,28 +549,23 @@
 						<div>
 							<h3 class="text-sm font-semibold text-foreground">Morning / Start-of-Active-Hours Summary</h3>
 							<p class="text-xs text-muted-foreground">
-								Grouped provider status sent when active hours start, with 5h→weekly blocks, weekly→monthly chunks, and active coding hours.
+								Grouped provider status sent when active hours start. Selected Telegram style also applies to quota &amp; reset alerts.
 							</p>
 						</div>
 					</div>
 					<div class="flex flex-wrap items-center gap-2">
-						{#if saveState === 'saving' || saving}
-							<span class="text-[11px] text-muted-foreground">Saving…</span>
-						{:else if dirty}
-							<span class="text-[11px] font-medium text-warning-fg">Auto-saving…</span>
-						{:else if saveState === 'saved'}
-							<span class="inline-flex items-center gap-1 text-[11px] text-success-fg">
-								<Check class="h-3 w-3" aria-hidden="true" />
-								Saved
-							</span>
-						{/if}
 						<Button variant="outline" size="sm" onclick={() => void refreshBriefPreview()} disabled={briefPreviewLoading}>
 							<RefreshCw class="h-3.5 w-3.5 {briefPreviewLoading ? 'animate-spin' : ''}" aria-hidden="true" />
 							Refresh Preview
 						</Button>
-						<Button variant="secondary" size="sm" onclick={onSendMorningBrief} disabled={saving}>
+						<Button
+							variant="secondary"
+							size="sm"
+							title={briefDirty ? 'Send the current unsaved draft preview to Telegram' : 'Send the morning brief to Telegram now'}
+							onclick={onSendMorningBrief}
+						>
 							<Send class="h-3.5 w-3.5" aria-hidden="true" />
-							{dirty ? 'Save & Send Now' : 'Send Now'}
+							{briefDirty ? 'Send Draft Now' : 'Send Now'}
 						</Button>
 					</div>
 				</div>
@@ -564,10 +593,13 @@
 						<Input id="mb-delay" type="number" min="0" max="180" bind:value={settings.alerts.morning_brief.delay_minutes} class="mt-1" />
 					</div>
 					<div>
-						<Label for="mb-format">Layout</Label>
+						<Label for="mb-format">Telegram style</Label>
 						<Select id="mb-format" name="mb-format" bind:value={settings.alerts.morning_brief.format} class="mt-1 w-full bg-card text-xs">
-							<option value="compact">Compact</option>
-							<option value="detailed">Detailed (progress bars)</option>
+							<option value="executive">Executive Summary + Collapsible (Default)</option>
+							<option value="color_blocks">Color-Block Meters (8-block emoji)</option>
+							<option value="cards">Dashboard Cards (blockquotes + pill bars)</option>
+							<option value="detailed">Detailed (monospace progress bars)</option>
+							<option value="compact">Compact (minimal text)</option>
 						</Select>
 					</div>
 				</div>
@@ -627,7 +659,9 @@
 
 				<div class="space-y-2 rounded-xl border border-border bg-surface p-4">
 					<div class="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
-						<span>Live Telegram Preview ({settings.alerts.morning_brief.format})</span>
+						<span>
+							Live Telegram Preview ({styleLabels[settings.alerts.morning_brief.format] ?? settings.alerts.morning_brief.format}{briefDirty ? ' · unsaved draft' : ''})
+						</span>
 						<span>{settings.alerts.morning_brief.silent ? 'silent push' : 'audible push'}</span>
 					</div>
 					{#if briefPreviewError}
@@ -638,35 +672,29 @@
 								🤖 <strong class="text-foreground">AI-Tracker</strong> · <em>Morning Brief</em>
 							</div>
 							<div class="font-semibold text-foreground">🌅 {briefPreview.title}</div>
-							<div class="space-y-0.5 pt-1">
-								{#each previewLines as line, idx (idx)}
-									{#if line.kind === 'blank'}
-										<div class="h-2"></div>
-									{:else if line.kind === 'header'}
-										<div class="pt-0.5 font-semibold text-foreground">
-											{line.icon} {line.bold}
+							<div class="space-y-1 pt-1">
+								{#each previewBlocks as block, bIdx (bIdx)}
+									{#if block.kind === 'card'}
+										<div class="space-y-0.5 rounded-r-lg border-l-[3px] border-accent/75 bg-surface/75 px-2.5 py-2">
+											{#each block.lines as line, lIdx (lIdx)}
+												{@render renderPreviewLine(line)}
+											{/each}
 										</div>
-									{:else if line.kind === 'bar'}
-										<div class={line.indented ? 'pl-3' : ''}>
-											<code class="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground">{line.code}</code>
-											{#if line.rest}
-												<span class="text-muted-foreground"> · {line.rest}</span>
+									{:else if block.kind === 'expandable'}
+										<details open class="rounded-r-lg border-l-[3px] border-primary/70 bg-surface/70 px-2.5 py-1.5 text-[11px]">
+											<summary class="cursor-pointer font-medium text-foreground select-none">
+												<strong>{block.headerBold}</strong>{#if block.headerRest}<span class="font-normal text-muted-foreground"> {block.headerRest}</span>{/if}
+											</summary>
+											{#if block.lines.length > 0}
+												<div class="mt-1 space-y-0.5">
+													{#each block.lines as line, lIdx (lIdx)}
+														{@render renderPreviewLine(line)}
+													{/each}
+												</div>
 											{/if}
-										</div>
-									{:else if line.kind === 'plan'}
-										<div class="text-[11px] text-muted-foreground {line.indented ? 'pl-3' : ''}">
-											↳ {#if line.bold}<strong class="text-foreground">{line.bold}</strong> {/if}{line.rest}
-										</div>
-									{:else if line.kind === 'bullet'}
-										<div class={line.indented ? 'pl-3' : ''}>
-											• <strong class="text-foreground">{line.bold}</strong>{#if line.rest}<span class="text-muted-foreground"> {line.rest}</span>{/if}
-										</div>
-									{:else if line.kind === 'callout'}
-										<div class="mt-1 border-l-2 border-accent/60 bg-surface/80 px-2 py-1 text-[11px] text-muted-foreground">
-											{line.rest}
-										</div>
+										</details>
 									{:else}
-										<div class="text-muted-foreground {line.indented ? 'pl-3' : ''}">{line.rest}</div>
+										{@render renderPreviewLine(block.line)}
 									{/if}
 								{/each}
 							</div>
@@ -853,29 +881,6 @@
 					</div>
 				</div>
 			</Card>
-			{/if}
-			{#if settingsSection !== 'ratios' && (dirty || saveState === 'error')}
-				<div class="sticky bottom-3 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card/95 px-4 py-2.5 shadow-lg backdrop-blur">
-					<span class="text-xs text-muted-foreground">
-						{#if saveState === 'error'}
-							<span class="font-medium text-danger-fg">{saveError || 'Fix validation errors to save.'}</span>
-						{:else if saving}
-							Saving changes to database…
-						{:else}
-							You have unsaved changes (auto-saving shortly).
-						{/if}
-					</span>
-					<div class="flex items-center gap-2">
-						{#if onDiscard}
-							<Button variant="ghost" size="sm" onclick={onDiscard} disabled={saving}>
-								Discard
-							</Button>
-						{/if}
-						<Button type="submit" size="sm" disabled={saving}>
-							{saving ? 'Saving…' : 'Save Now'}
-						</Button>
-					</div>
-				</div>
 			{/if}
 		</form>
 

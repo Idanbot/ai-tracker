@@ -109,8 +109,14 @@ export function validateSettingsForSave(rs: RuntimeSettings): string | null {
 	}
 	const mb = a.morning_brief;
 	if (mb) {
-		if (mb.format !== 'compact' && mb.format !== 'detailed') {
-			return 'Morning brief layout must be compact or detailed.';
+		if (
+			mb.format !== 'executive' &&
+			mb.format !== 'color_blocks' &&
+			mb.format !== 'cards' &&
+			mb.format !== 'detailed' &&
+			mb.format !== 'compact'
+		) {
+			return 'Telegram style must be executive, color_blocks, cards, detailed, or compact.';
 		}
 		if (mb.schedule_mode !== 'quiet_end' && mb.schedule_mode !== 'custom_time') {
 			return 'Morning brief schedule must be quiet_end or custom_time.';
@@ -160,70 +166,213 @@ export function validateSettingsForSave(rs: RuntimeSettings): string | null {
 }
 
 export interface PreviewLinePart {
-	kind: 'blank' | 'header' | 'bar' | 'plan' | 'bullet' | 'callout' | 'text';
+	kind: 'blank' | 'summary' | 'header' | 'color_bar' | 'bar' | 'plan' | 'bullet' | 'callout' | 'text';
 	icon?: string;
 	bold?: string;
 	code?: string;
+	bars?: string;
+	code2?: string;
 	rest?: string;
 	indented?: boolean;
 }
 
-export function parseTelegramPreviewLines(body: string): PreviewLinePart[] {
-	return body.split('\n').map((raw): PreviewLinePart => {
-		const trimmed = raw.trim();
-		if (trimmed === '') return { kind: 'blank' };
-		const indented = raw.length > raw.trimStart().length;
+export type PreviewBlock =
+	| { kind: 'line'; line: PreviewLinePart }
+	| { kind: 'card'; lines: PreviewLinePart[] }
+	| { kind: 'expandable'; headerBold: string; headerRest?: string; lines: PreviewLinePart[] };
 
-		for (const icon of ['🔷', '🌙']) {
-			if (trimmed.startsWith(`${icon} `)) {
-				return { kind: 'header', icon, bold: trimmed.slice(icon.length + 1), indented };
-			}
+const STATUS_DOTS = ['🔴', '🟠', '🟡', '🟢', '⚪'];
+
+function hasColorSquare(s: string): boolean {
+	return (
+		s.includes('🟩') ||
+		s.includes('🟨') ||
+		s.includes('🟧') ||
+		s.includes('🟥') ||
+		s.includes('⬜')
+	);
+}
+
+export function parseTelegramPreviewLine(raw: string): PreviewLinePart {
+	const trimmed = raw.trim();
+	if (trimmed === '') return { kind: 'blank' };
+	const indented = raw.length > raw.trimStart().length;
+
+	if (trimmed.startsWith('📊 ')) {
+		return { kind: 'summary', rest: trimmed };
+	}
+
+	for (const icon of ['🔷', '🌙']) {
+		if (trimmed.startsWith(`${icon} `)) {
+			return { kind: 'header', icon, bold: trimmed.slice(icon.length + 1), indented };
 		}
-		if (trimmed.startsWith('💡 ')) {
-			return { kind: 'callout', rest: trimmed };
+	}
+
+	if (trimmed.startsWith('💡 ')) {
+		return { kind: 'callout', rest: trimmed };
+	}
+
+	if (hasColorSquare(trimmed)) {
+		const sepIdx = trimmed.indexOf(' · ');
+		const left = sepIdx !== -1 ? trimmed.slice(0, sepIdx) : trimmed;
+		const rest = sepIdx !== -1 ? trimmed.slice(sepIdx + 3) : undefined;
+		const parts = left.trim().split(/\s+/);
+		if (parts.length >= 2 && hasColorSquare(parts[0])) {
+			const bars = parts[0];
+			const code = left.slice(left.indexOf(bars) + bars.length).trim();
+			return { kind: 'color_bar', bars, code, rest, indented };
 		}
-		if (
-			trimmed.includes('[') &&
-			trimmed.includes(']') &&
-			(trimmed.includes('█') || trimmed.includes('░'))
-		) {
-			const sepIdx = trimmed.indexOf(' · ');
-			if (sepIdx !== -1) {
-				return {
-					kind: 'bar',
-					code: trimmed.slice(0, sepIdx),
-					rest: trimmed.slice(sepIdx + 3),
-					indented
-				};
-			}
-			return { kind: 'bar', code: trimmed, indented };
-		}
-		if (trimmed.startsWith('↳ ')) {
-			const rest = trimmed.slice(2);
-			const colonIdx = rest.indexOf(': ');
-			if (colonIdx !== -1 && colonIdx <= 28) {
-				return {
-					kind: 'plan',
-					bold: rest.slice(0, colonIdx + 1),
-					rest: rest.slice(colonIdx + 2),
-					indented
-				};
-			}
-			return { kind: 'plan', rest, indented };
-		}
-		if (trimmed.startsWith('• ')) {
-			const rest = trimmed.slice(2);
-			const colonIdx = rest.indexOf(': ');
-			if (!rest.startsWith('[') && colonIdx !== -1 && colonIdx <= 45) {
-				return {
-					kind: 'bullet',
-					bold: rest.slice(0, colonIdx + 1),
-					rest: rest.slice(colonIdx + 2),
-					indented
-				};
-			}
-			return { kind: 'bullet', bold: rest, indented };
+		if (parts.length >= 3 && hasColorSquare(parts[1])) {
+			const code = parts[0];
+			const bars = parts[1];
+			const afterBars = left.slice(left.indexOf(bars) + bars.length).trim();
+			return { kind: 'color_bar', code, bars, code2: afterBars, rest, indented };
 		}
 		return { kind: 'text', rest: trimmed, indented };
-	});
+	}
+
+	if (
+		trimmed.includes('▰') ||
+		trimmed.includes('▱') ||
+		(trimmed.includes('[') &&
+			trimmed.includes(']') &&
+			(trimmed.includes('█') || trimmed.includes('░')))
+	) {
+		let icon: string | undefined;
+		let body = trimmed;
+		for (const dot of STATUS_DOTS) {
+			if (body.startsWith(`${dot} `)) {
+				icon = dot;
+				body = body.slice(dot.length + 1);
+				break;
+			}
+		}
+		const sepIdx = body.indexOf(' · ');
+		if (sepIdx !== -1) {
+			return {
+				kind: 'bar',
+				icon,
+				code: body.slice(0, sepIdx),
+				rest: body.slice(sepIdx + 3),
+				indented
+			};
+		}
+		return { kind: 'bar', icon, code: body, indented };
+	}
+
+	for (const dot of STATUS_DOTS) {
+		if (trimmed.startsWith(`${dot} `)) {
+			const rest = trimmed.slice(dot.length + 1);
+			if (rest.startsWith('5h ') || rest.startsWith('Wk ') || rest.startsWith('Mo ')) {
+				const sepIdx = rest.indexOf(' · ');
+				return {
+					kind: 'bar',
+					icon: dot,
+					code: sepIdx !== -1 ? rest.slice(0, sepIdx) : rest,
+					rest: sepIdx !== -1 ? rest.slice(sepIdx + 3) : undefined,
+					indented
+				};
+			}
+			const split5h = rest.indexOf(' · 5h ');
+			if (split5h !== -1) {
+				const name = rest.slice(0, split5h);
+				const tail = rest.slice(split5h + 6);
+				const parenIdx = tail.indexOf(' (');
+				if (parenIdx !== -1) {
+					return {
+						kind: 'header',
+						icon: dot,
+						bold: name,
+						code: `5h ${tail.slice(0, parenIdx)}`,
+						rest: tail.slice(parenIdx + 1),
+						indented
+					};
+				}
+				return { kind: 'header', icon: dot, bold: name, code: `5h ${tail}`, indented };
+			}
+			return { kind: 'header', icon: dot, bold: rest, indented };
+		}
+	}
+
+	if (trimmed.startsWith('↳ ')) {
+		const rest = trimmed.slice(2);
+		const colonIdx = rest.indexOf(': ');
+		if (colonIdx !== -1 && colonIdx <= 28) {
+			return {
+				kind: 'plan',
+				bold: rest.slice(0, colonIdx + 1),
+				rest: rest.slice(colonIdx + 2),
+				indented
+			};
+		}
+		return { kind: 'plan', rest, indented };
+	}
+
+	if (trimmed.startsWith('• ')) {
+		const rest = trimmed.slice(2);
+		const colonIdx = rest.indexOf(': ');
+		if (!rest.startsWith('[') && colonIdx !== -1 && colonIdx <= 45) {
+			return {
+				kind: 'bullet',
+				bold: rest.slice(0, colonIdx + 1),
+				rest: rest.slice(colonIdx + 2),
+				indented
+			};
+		}
+		return { kind: 'bullet', bold: rest, indented };
+	}
+
+	return { kind: 'text', rest: trimmed, indented };
+}
+
+export function parseTelegramPreviewLines(body: string): PreviewLinePart[] {
+	return body.split('\n').map(parseTelegramPreviewLine);
+}
+
+export function parseTelegramPreviewBlocks(body: string): PreviewBlock[] {
+	const rawLines = body.split('\n');
+	const blocks: PreviewBlock[] = [];
+
+	for (let i = 0; i < rawLines.length; ) {
+		const trimmed = rawLines[i].trim();
+
+		if (trimmed.startsWith('┃ ') || trimmed === '┃') {
+			const cardLines: PreviewLinePart[] = [];
+			while (i < rawLines.length) {
+				const t = rawLines[i].trim();
+				if (!t.startsWith('┃ ') && t !== '┃') break;
+				const inner = t.startsWith('┃ ') ? t.slice(2) : '';
+				cardLines.push(parseTelegramPreviewLine(inner));
+				i++;
+			}
+			blocks.push({ kind: 'card', lines: cardLines });
+			continue;
+		}
+
+		if (trimmed.startsWith('▸ ')) {
+			const firstInner = trimmed.slice(2);
+			let headerBold = firstInner;
+			let headerRest: string | undefined;
+			const colonIdx = firstInner.indexOf(': ');
+			if (colonIdx !== -1 && colonIdx <= 28) {
+				headerBold = firstInner.slice(0, colonIdx + 1);
+				headerRest = firstInner.slice(colonIdx + 2);
+			}
+			const expLines: PreviewLinePart[] = [];
+			i++;
+			while (i < rawLines.length) {
+				const t = rawLines[i].trim();
+				if (!t.startsWith('▸ ')) break;
+				expLines.push(parseTelegramPreviewLine(t.slice(2)));
+				i++;
+			}
+			blocks.push({ kind: 'expandable', headerBold, headerRest, lines: expLines });
+			continue;
+		}
+
+		blocks.push({ kind: 'line', line: parseTelegramPreviewLine(rawLines[i]) });
+		i++;
+	}
+
+	return blocks;
 }

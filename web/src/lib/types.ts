@@ -835,12 +835,19 @@ export interface RuntimeSettings {
 	model_pricing: ModelPrice[];
 }
 
+export type TelegramNotificationStyle =
+	| 'executive'
+	| 'color_blocks'
+	| 'cards'
+	| 'detailed'
+	| 'compact';
+
 export interface MorningBriefConfig {
 	enabled: boolean;
 	schedule_mode: 'quiet_end' | 'custom_time';
 	custom_time: string;
 	delay_minutes: number;
-	format: 'compact' | 'detailed';
+	format: TelegramNotificationStyle;
 	silent: boolean;
 	merge_overnight_alerts: boolean;
 	hide_inactive_buckets: boolean;

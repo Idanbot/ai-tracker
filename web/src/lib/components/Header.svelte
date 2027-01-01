@@ -4,11 +4,13 @@
 		BarChart3,
 		Bell,
 		CalendarRange,
+		Check,
 		Clock,
 		ExternalLink,
 		Monitor,
 		Moon,
 		RefreshCw,
+		Save,
 		Settings as SettingsIcon,
 		Sun
 	} from '@lucide/svelte';
@@ -31,6 +33,13 @@
 		onRefresh: () => void;
 		onCycleTheme: () => void;
 		onOpenHistory?: () => void;
+		settingsLoaded?: boolean;
+		settingsDirty?: boolean;
+		settingsSaving?: boolean;
+		settingsSaveState?: 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
+		settingsSavedAt?: string;
+		onSaveSettings?: () => void;
+		onDiscardSettings?: () => void;
 	}
 
 	let {
@@ -46,12 +55,28 @@
 		onSelectRange,
 		onRefresh,
 		onCycleTheme,
-		onOpenHistory
+		onOpenHistory,
+		settingsLoaded = false,
+		settingsDirty = false,
+		settingsSaving = false,
+		settingsSaveState = 'idle',
+		settingsSavedAt = '',
+		onSaveSettings,
+		onDiscardSettings
 	}: Props = $props();
 
 	const ranges: RangeID[] = ['7d', '14d', '30d', '90d', 'all'];
 	const themeLabel = $derived(
 		theme === 'dark' ? 'Dark' : theme === 'light' ? 'Light' : 'Auto'
+	);
+	const savedTimeLabel = $derived(
+		settingsSavedAt
+			? new Date(settingsSavedAt).toLocaleTimeString([], {
+					hour: '2-digit',
+					minute: '2-digit',
+					second: '2-digit'
+				})
+			: ''
 	);
 </script>
 
@@ -184,69 +209,105 @@
 	</div>
 
 	<nav aria-label="Primary" class="mx-auto max-w-[90rem] px-4 sm:px-6">
-		<div class="flex gap-1 overflow-x-auto" role="tablist" aria-label="Dashboard sections">
-			<button
-				type="button"
-				role="tab"
-				aria-selected={activeTab === 'overview'}
-				onclick={() => onSelectTab('overview')}
-				class={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 border-b-2 px-3.5 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
-					activeTab === 'overview'
-						? 'border-primary text-foreground'
-						: 'border-transparent text-muted-foreground hover:text-foreground'
-				}`}
-			>
-				<Clock class="h-3.5 w-3.5" aria-hidden="true" />
-				Overview &amp; Quotas
-			</button>
-			<button
-				type="button"
-				role="tab"
-				aria-selected={activeTab === 'models'}
-				onclick={() => onSelectTab('models')}
-				class={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 border-b-2 px-3.5 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
-					activeTab === 'models'
-						? 'border-primary text-foreground'
-						: 'border-transparent text-muted-foreground hover:text-foreground'
-				}`}
-			>
-				<BarChart3 class="h-3.5 w-3.5" aria-hidden="true" />
-				ROI &amp; Models
-			</button>
-			<button
-				type="button"
-				role="tab"
-				aria-selected={activeTab === 'alerts'}
-				onclick={() => onSelectTab('alerts')}
-				class={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 border-b-2 px-3.5 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
-					activeTab === 'alerts'
-						? 'border-primary text-foreground'
-						: 'border-transparent text-muted-foreground hover:text-foreground'
-				}`}
-			>
-				<Bell class="h-3.5 w-3.5" aria-hidden="true" />
-				Health &amp; Logs
-				{#if (logCounts?.errors_24h ?? 0) > 0}
-					<Badge variant="danger">{logCounts?.errors_24h} err</Badge>
-				{/if}
-				{#if (logCounts?.warnings_24h ?? 0) > 0}
-					<Badge variant="warning">{logCounts?.warnings_24h} warn</Badge>
-				{/if}
-			</button>
-			<button
-				type="button"
-				role="tab"
-				aria-selected={activeTab === 'settings'}
-				onclick={() => onSelectTab('settings')}
-				class={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 border-b-2 px-3.5 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
-					activeTab === 'settings'
-						? 'border-primary text-foreground'
-						: 'border-transparent text-muted-foreground hover:text-foreground'
-				}`}
-			>
-				<SettingsIcon class="h-3.5 w-3.5" aria-hidden="true" />
-				Settings
-			</button>
+		<div class="flex flex-wrap items-center justify-between gap-2">
+			<div class="flex gap-1 overflow-x-auto" role="tablist" aria-label="Dashboard sections">
+				<button
+					type="button"
+					role="tab"
+					aria-selected={activeTab === 'overview'}
+					onclick={() => onSelectTab('overview')}
+					class={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 border-b-2 px-3.5 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
+						activeTab === 'overview'
+							? 'border-primary text-foreground'
+							: 'border-transparent text-muted-foreground hover:text-foreground'
+					}`}
+				>
+					<Clock class="h-3.5 w-3.5" aria-hidden="true" />
+					Overview &amp; Quotas
+				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={activeTab === 'models'}
+					onclick={() => onSelectTab('models')}
+					class={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 border-b-2 px-3.5 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
+						activeTab === 'models'
+							? 'border-primary text-foreground'
+							: 'border-transparent text-muted-foreground hover:text-foreground'
+					}`}
+				>
+					<BarChart3 class="h-3.5 w-3.5" aria-hidden="true" />
+					ROI &amp; Models
+				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={activeTab === 'alerts'}
+					onclick={() => onSelectTab('alerts')}
+					class={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 border-b-2 px-3.5 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
+						activeTab === 'alerts'
+							? 'border-primary text-foreground'
+							: 'border-transparent text-muted-foreground hover:text-foreground'
+					}`}
+				>
+					<Bell class="h-3.5 w-3.5" aria-hidden="true" />
+					Health &amp; Logs
+					{#if (logCounts?.errors_24h ?? 0) > 0}
+						<Badge variant="danger">{logCounts?.errors_24h} err</Badge>
+					{/if}
+					{#if (logCounts?.warnings_24h ?? 0) > 0}
+						<Badge variant="warning">{logCounts?.warnings_24h} warn</Badge>
+					{/if}
+				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={activeTab === 'settings'}
+					onclick={() => onSelectTab('settings')}
+					class={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 border-b-2 px-3.5 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
+						activeTab === 'settings'
+							? 'border-primary text-foreground'
+							: 'border-transparent text-muted-foreground hover:text-foreground'
+					}`}
+				>
+					<SettingsIcon class="h-3.5 w-3.5" aria-hidden="true" />
+					Settings
+					{#if settingsDirty && activeTab !== 'settings'}
+						<Badge variant="warning">unsaved</Badge>
+					{/if}
+				</button>
+			</div>
+
+			{#if activeTab === 'settings' && settingsLoaded && onSaveSettings}
+				<div class="flex flex-wrap items-center gap-2 py-1">
+					{#if settingsSaveState === 'saving' || settingsSaving}
+						<Badge variant="info">Saving…</Badge>
+					{:else if settingsSaveState === 'error'}
+						<Badge variant="danger">Save failed</Badge>
+					{:else if settingsDirty}
+						<Badge variant="warning">Unsaved changes</Badge>
+					{:else if settingsSaveState === 'saved'}
+						<Badge variant="success">
+							<Check class="mr-0.5 inline h-3 w-3" aria-hidden="true" />
+							Saved{savedTimeLabel ? ` · ${savedTimeLabel}` : ''}
+						</Badge>
+					{/if}
+					{#if settingsDirty && onDiscardSettings}
+						<Button variant="ghost" size="sm" onclick={onDiscardSettings} disabled={settingsSaving}>
+							Discard
+						</Button>
+					{/if}
+					<Button
+						size="sm"
+						variant={settingsDirty ? 'default' : 'secondary'}
+						disabled={settingsSaving}
+						onclick={onSaveSettings}
+					>
+						<Save class="h-3.5 w-3.5" aria-hidden="true" />
+						{settingsSaving ? 'Saving…' : 'Save Settings'}
+					</Button>
+				</div>
+			{/if}
 		</div>
 	</nav>
 </header>

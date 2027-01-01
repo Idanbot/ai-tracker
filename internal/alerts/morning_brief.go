@@ -149,13 +149,197 @@ func (e *Engine) BuildMorningBrief(now time.Time, override *config.MorningBriefC
 		return items[i].snap.BucketGroup < items[j].snap.BucketGroup
 	})
 
-	var sections []string
-	if mb.Format == "detailed" {
-		for _, it := range items {
-			label := it.display
-			if provCount[it.snap.Provider] > 1 && it.snap.BucketGroup != "" {
-				label += " · " + it.snap.BucketGroup
+	itemMaxPct := func(it renderedItem) float64 {
+		m := 0.0
+		if mb.Include5h && it.snap.Has5hWindow && it.est5 > m {
+			m = it.est5
+		}
+		if it.snap.HasWeeklyWindow && it.estW > m {
+			m = it.estW
+		}
+		if it.monthly != nil && it.snap.HasMonthlyWindow && it.estM > m {
+			m = it.estM
+		}
+		return m
+	}
+
+	itemLabel := func(it renderedItem, sep string) string {
+		label := it.display
+		if provCount[it.snap.Provider] > 1 && it.snap.BucketGroup != "" {
+			if sep == "()" {
+				label += " (" + it.snap.BucketGroup + ")"
+			} else {
+				label += sep + it.snap.BucketGroup
 			}
+		}
+		return label
+	}
+
+	var sections []string
+	switch mb.Format {
+	case "executive":
+		// Style 3: Executive summary pill strip + compact 5-block color meters + collapsible deep dive.
+		var nCapped, nHigh, nMod, nReady int
+		for _, it := range items {
+			mp := itemMaxPct(it)
+			switch {
+			case mp >= 95:
+				nCapped++
+			case mp >= 80:
+				nHigh++
+			case mp >= 60:
+				nMod++
+			default:
+				nReady++
+			}
+		}
+		var pills []string
+		if nCapped > 0 {
+			pills = append(pills, fmt.Sprintf("🔴 %d capped", nCapped))
+		}
+		if nHigh > 0 {
+			pills = append(pills, fmt.Sprintf("🟠 %d high", nHigh))
+		}
+		if nMod > 0 {
+			pills = append(pills, fmt.Sprintf("🟡 %d moderate", nMod))
+		}
+		if nReady > 0 {
+			pills = append(pills, fmt.Sprintf("🟢 %d ready", nReady))
+		}
+		if len(pills) > 0 {
+			sections = append(sections, "📊 "+strings.Join(pills, " · "))
+		}
+
+		var planBullets []string
+		for _, it := range items {
+			label := itemLabel(it, " · ")
+			dot := providerStatusDot(itemMaxPct(it), isInactiveBucket(it.snap, it.est5, it.estW))
+			header := dot + " " + label
+			if mb.Include5h && it.snap.Has5hWindow {
+				if it.est5 >= 1 {
+					h5 := fmt.Sprintf("5h %.0f%%", it.est5)
+					if it.snap.Reset5hAt != nil && it.snap.Reset5hAt.After(now) {
+						h5 += " (" + formatCountdown(it.snap.Reset5hAt.Sub(now)) + ")"
+					}
+					header += " · " + h5
+				} else {
+					header += " · 5h ready"
+				}
+			}
+			lines := []string{header}
+			if it.snap.HasWeeklyWindow {
+				meta := fmt.Sprintf("%.0f%% left", it.plan.RemainingWeeklyPct)
+				if it.snap.ResetWeeklyAt != nil && it.snap.ResetWeeklyAt.After(now) {
+					meta += " · " + formatCountdown(it.snap.ResetWeeklyAt.Sub(now))
+				}
+				lines = append(lines, formatExecutiveBarLine("Wk", it.estW, meta))
+			}
+			if it.monthly != nil && it.snap.HasMonthlyWindow {
+				meta := fmt.Sprintf("%.0f%% left", it.monthly.RemainingMonthlyPct)
+				if it.snap.ResetMonthlyAt != nil && it.snap.ResetMonthlyAt.After(now) {
+					meta += " · " + formatCountdown(it.snap.ResetMonthlyAt.Sub(now))
+				}
+				lines = append(lines, formatExecutiveBarLine("Mo", it.estM, meta))
+			}
+			sections = append(sections, strings.Join(lines, "\n"))
+
+			var plans []string
+			if mb.IncludeWeeklyPlan && it.snap.HasWeeklyWindow {
+				plans = append(plans, formatWeeklyPlanLine(it.plan, mb.IncludeWorkHours, false))
+			}
+			if mb.IncludeMonthlyPlan && it.monthly != nil && it.snap.HasMonthlyWindow {
+				plans = append(plans, formatMonthlyPlanLine(*it.monthly, mb.IncludeWorkHours, false))
+			}
+			if len(plans) > 0 {
+				planBullets = append(planBullets, "▸ • "+label+": "+strings.Join(plans, " | "))
+			}
+		}
+		if len(planBullets) > 0 {
+			planBlock := append([]string{"▸ 📊 Burn Plans & Coding Hours"}, planBullets...)
+			sections = append(sections, strings.Join(planBlock, "\n"))
+		}
+
+	case "color_blocks":
+		// Style 1: 8-block colored emoji meters + collapsible per-provider plans.
+		for _, it := range items {
+			label := itemLabel(it, " · ")
+			dot := providerStatusDot(itemMaxPct(it), isInactiveBucket(it.snap, it.est5, it.estW))
+			lines := []string{dot + " " + label}
+			if mb.Include5h && it.snap.Has5hWindow {
+				suffix := "ready"
+				if it.est5 >= 1 {
+					suffix = ""
+					if it.snap.Reset5hAt != nil && it.snap.Reset5hAt.After(now) {
+						suffix = "⏳ " + formatCountdown(it.snap.Reset5hAt.Sub(now))
+					}
+				}
+				lines = append(lines, formatColorBlocksLine("5h", it.est5, suffix))
+			}
+			if it.snap.HasWeeklyWindow {
+				meta := fmt.Sprintf("%.0f%% left", it.plan.RemainingWeeklyPct)
+				if it.snap.ResetWeeklyAt != nil && it.snap.ResetWeeklyAt.After(now) {
+					meta += " · " + formatCountdown(it.snap.ResetWeeklyAt.Sub(now))
+				}
+				lines = append(lines, formatColorBlocksLine("Wk", it.estW, meta))
+				if mb.IncludeWeeklyPlan {
+					lines = append(lines, "▸ "+formatWeeklyPlanLine(it.plan, mb.IncludeWorkHours, true))
+				}
+			}
+			if it.monthly != nil && it.snap.HasMonthlyWindow {
+				meta := fmt.Sprintf("%.0f%% left", it.monthly.RemainingMonthlyPct)
+				if it.snap.ResetMonthlyAt != nil && it.snap.ResetMonthlyAt.After(now) {
+					meta += " · " + formatCountdown(it.snap.ResetMonthlyAt.Sub(now))
+				}
+				lines = append(lines, formatColorBlocksLine("Mo", it.estM, meta))
+				if mb.IncludeMonthlyPlan {
+					lines = append(lines, "▸ "+formatMonthlyPlanLine(*it.monthly, mb.IncludeWorkHours, true))
+				}
+			}
+			sections = append(sections, strings.Join(lines, "\n"))
+		}
+
+	case "cards":
+		// Style 2: Telegram <blockquote> cards per provider with traffic-light dots and aligned pill bars.
+		for _, it := range items {
+			label := itemLabel(it, " · ")
+			dot := providerStatusDot(itemMaxPct(it), isInactiveBucket(it.snap, it.est5, it.estW))
+			lines := []string{"┃ " + dot + " " + label}
+			if mb.Include5h && it.snap.Has5hWindow {
+				suffix := "ready"
+				if it.est5 >= 1 {
+					suffix = ""
+					if it.snap.Reset5hAt != nil && it.snap.Reset5hAt.After(now) {
+						suffix = formatCountdown(it.snap.Reset5hAt.Sub(now))
+					}
+				}
+				lines = append(lines, "┃ "+formatPillBarLine("5h", it.est5, suffix))
+			}
+			if it.snap.HasWeeklyWindow {
+				meta := fmt.Sprintf("%.0f%% left", it.plan.RemainingWeeklyPct)
+				if it.snap.ResetWeeklyAt != nil && it.snap.ResetWeeklyAt.After(now) {
+					meta += " · " + formatCountdown(it.snap.ResetWeeklyAt.Sub(now))
+				}
+				lines = append(lines, "┃ "+formatPillBarLine("Wk", it.estW, meta))
+				if mb.IncludeWeeklyPlan {
+					lines = append(lines, "┃ ↳ "+formatWeeklyPlanLine(it.plan, mb.IncludeWorkHours, false))
+				}
+			}
+			if it.monthly != nil && it.snap.HasMonthlyWindow {
+				meta := fmt.Sprintf("%.0f%% left", it.monthly.RemainingMonthlyPct)
+				if it.snap.ResetMonthlyAt != nil && it.snap.ResetMonthlyAt.After(now) {
+					meta += " · " + formatCountdown(it.snap.ResetMonthlyAt.Sub(now))
+				}
+				lines = append(lines, "┃ "+formatPillBarLine("Mo", it.estM, meta))
+				if mb.IncludeMonthlyPlan {
+					lines = append(lines, "┃ ↳ "+formatMonthlyPlanLine(*it.monthly, mb.IncludeWorkHours, false))
+				}
+			}
+			sections = append(sections, strings.Join(lines, "\n"))
+		}
+
+	case "detailed":
+		for _, it := range items {
+			label := itemLabel(it, " · ")
 			lines := []string{"🔷 " + label}
 			if mb.Include5h && it.snap.Has5hWindow {
 				suffix := "ready"
@@ -189,12 +373,10 @@ func (e *Engine) BuildMorningBrief(now time.Time, override *config.MorningBriefC
 			}
 			sections = append(sections, strings.Join(lines, "\n"))
 		}
-	} else {
+
+	default: // compact
 		for _, it := range items {
-			label := it.display
-			if provCount[it.snap.Provider] > 1 && it.snap.BucketGroup != "" {
-				label += " (" + it.snap.BucketGroup + ")"
-			}
+			label := itemLabel(it, "()")
 			parts := make([]string, 0, 3)
 			if mb.Include5h && it.snap.Has5hWindow {
 				p := fmt.Sprintf("5h %.0f%%", it.est5)
@@ -232,21 +414,42 @@ func (e *Engine) BuildMorningBrief(now time.Time, override *config.MorningBriefC
 
 	if len(overnight) > 0 {
 		display := collapseSupersededWarnings(overnight)
-		ovLines := make([]string, 0, len(display)+1)
-		ovLines = append(ovLines, fmt.Sprintf("🌙 Overnight alerts (%d)", len(display)))
-		for _, a := range display {
-			ovLines = append(ovLines, formatBullet(a))
+		switch mb.Format {
+		case "executive", "color_blocks":
+			ovLines := make([]string, 0, len(display)+1)
+			ovLines = append(ovLines, fmt.Sprintf("▸ 🌙 Overnight alerts (%d)", len(display)))
+			for _, a := range display {
+				for _, bl := range strings.Split(formatBullet(a), "\n") {
+					ovLines = append(ovLines, "▸ "+bl)
+				}
+			}
+			sections = append(sections, strings.Join(ovLines, "\n"))
+		case "cards":
+			ovLines := make([]string, 0, len(display)+1)
+			ovLines = append(ovLines, fmt.Sprintf("┃ 🌙 Overnight alerts (%d)", len(display)))
+			for _, a := range display {
+				for _, bl := range strings.Split(formatBullet(a), "\n") {
+					ovLines = append(ovLines, "┃ "+bl)
+				}
+			}
+			sections = append(sections, strings.Join(ovLines, "\n"))
+		default:
+			ovLines := make([]string, 0, len(display)+1)
+			ovLines = append(ovLines, fmt.Sprintf("🌙 Overnight alerts (%d)", len(display)))
+			for _, a := range display {
+				ovLines = append(ovLines, formatBullet(a))
+			}
+			sections = append(sections, strings.Join(ovLines, "\n"))
 		}
-		sections = append(sections, strings.Join(ovLines, "\n"))
 	}
 
 	if len(sections) == 0 {
 		return "", "", false
 	}
 	title = fmt.Sprintf("Morning status · %s", now.In(cfg.Location()).Format("Mon Jan 2"))
-	sep := "\n"
-	if mb.Format == "detailed" {
-		sep = "\n\n"
+	sep := "\n\n"
+	if mb.Format == "compact" {
+		sep = "\n"
 	}
 	return title, strings.Join(sections, sep), true
 }
@@ -505,16 +708,141 @@ func formatHours(h float64) string {
 	return fmt.Sprintf("%.0fh", math.Round(h))
 }
 
+func clampMeterPct(pct float64) float64 {
+	return math.Max(0, math.Min(100, pct))
+}
+
+func statusDot(pct float64) string {
+	p := clampMeterPct(pct)
+	switch {
+	case p >= 95:
+		return "🔴"
+	case p >= 80:
+		return "🟠"
+	case p >= 60:
+		return "🟡"
+	default:
+		return "🟢"
+	}
+}
+
+func providerStatusDot(maxPct float64, inactive bool) string {
+	if inactive {
+		return "⚪"
+	}
+	return statusDot(maxPct)
+}
+
+func colorSquare(pct float64) string {
+	p := clampMeterPct(pct)
+	switch {
+	case p >= 95:
+		return "🟥"
+	case p >= 80:
+		return "🟧"
+	case p >= 60:
+		return "🟨"
+	default:
+		return "🟩"
+	}
+}
+
+func colorSquareBar(pct float64, width int) string {
+	p := clampMeterPct(pct)
+	filled := int(math.Round(p / 100.0 * float64(width)))
+	if p >= 1 && filled == 0 {
+		filled = 1
+	}
+	if filled > width {
+		filled = width
+	}
+	return strings.Repeat(colorSquare(p), filled) + strings.Repeat("⬜", width-filled)
+}
+
+func pillBar(pct float64) string {
+	filled := int(math.Round(clampMeterPct(pct) / 10.0))
+	return strings.Repeat("▰", filled) + strings.Repeat("▱", 10-filled)
+}
+
 func progressBar(pct float64) string {
-	filled := int(math.Round(math.Max(0, math.Min(100, pct)) / 10.0))
+	filled := int(math.Round(clampMeterPct(pct) / 10.0))
 	return "[" + strings.Repeat("█", filled) + strings.Repeat("░", 10-filled) + "]"
 }
 
 func formatBarLine(label string, pct float64, suffix string) string {
-	clamped := math.Max(0, math.Min(100, pct))
+	clamped := clampMeterPct(pct)
 	base := fmt.Sprintf("%-2s %s %3.0f%%", label, progressBar(clamped), clamped)
 	if strings.TrimSpace(suffix) == "" {
 		return base
 	}
 	return base + " · " + strings.TrimSpace(suffix)
+}
+
+func formatPillBarLine(label string, pct float64, suffix string) string {
+	clamped := clampMeterPct(pct)
+	base := fmt.Sprintf("%-2s %s %3.0f%%", label, pillBar(clamped), clamped)
+	if strings.TrimSpace(suffix) == "" {
+		return base
+	}
+	return base + " · " + strings.TrimSpace(suffix)
+}
+
+func formatColorBlocksLine(label string, pct float64, suffix string) string {
+	clamped := clampMeterPct(pct)
+	base := fmt.Sprintf("%-2s %s %3.0f%%", label, colorSquareBar(clamped, 8), clamped)
+	if strings.TrimSpace(suffix) == "" {
+		return base
+	}
+	return base + " · " + strings.TrimSpace(suffix)
+}
+
+func formatExecutiveBarLine(label string, pct float64, suffix string) string {
+	clamped := clampMeterPct(pct)
+	base := fmt.Sprintf("%s %-2s %3.0f%%", colorSquareBar(clamped, 5), label, clamped)
+	if strings.TrimSpace(suffix) == "" {
+		return base
+	}
+	return base + " · " + strings.TrimSpace(suffix)
+}
+
+// FormatQuotaLine renders a single quota meter line matching the configured Telegram notification style.
+func FormatQuotaLine(style, label string, pct float64, suffix string) string {
+	switch strings.ToLower(strings.TrimSpace(style)) {
+	case "color_blocks":
+		return formatColorBlocksLine(label, pct, suffix)
+	case "cards":
+		clamped := clampMeterPct(pct)
+		base := fmt.Sprintf("%s %-2s %s %3.0f%%", statusDot(clamped), label, pillBar(clamped), clamped)
+		if strings.TrimSpace(suffix) == "" {
+			return base
+		}
+		return base + " · " + strings.TrimSpace(suffix)
+	case "detailed":
+		return formatBarLine(label, pct, suffix)
+	case "compact":
+		clamped := clampMeterPct(pct)
+		base := fmt.Sprintf("%s %-2s %.0f%%", statusDot(clamped), label, clamped)
+		if strings.TrimSpace(suffix) == "" {
+			return base
+		}
+		return base + " · " + strings.TrimSpace(suffix)
+	default: // executive
+		return formatExecutiveBarLine(label, pct, suffix)
+	}
+}
+
+func formatAlertBodyForStyle(style string, lines []string) string {
+	if strings.ToLower(strings.TrimSpace(style)) != "cards" {
+		return strings.Join(lines, "\n")
+	}
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
+		t := strings.TrimSpace(l)
+		if t == "" || strings.HasPrefix(t, "💡 ") || strings.HasPrefix(t, "┃ ") || strings.HasPrefix(t, "▸ ") {
+			out = append(out, l)
+		} else {
+			out = append(out, "┃ "+l)
+		}
+	}
+	return strings.Join(out, "\n")
 }

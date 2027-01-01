@@ -88,15 +88,20 @@
 	let nowMs = $state<number>(Date.now());
 	let savingSettings = $state<boolean>(false);
 	let savedSettingsJSON = $state<string>('');
+	let savedBriefJSON = $state<string>('');
 	let settingsSaveState = $state<'idle' | 'dirty' | 'saving' | 'saved' | 'error'>('idle');
 	let settingsSaveError = $state<string>('');
 	let settingsSavedAt = $state<string>('');
 	let settingsSaveSeq = 0;
-	let autoSaveTimer: number | null = null;
 	let pollingProvider = $state<string>('');
 
 	const settingsDirty = $derived(
 		settings !== null && savedSettingsJSON !== '' && serializeSettings(settings) !== savedSettingsJSON
+	);
+	const briefDirty = $derived(
+		settings?.alerts?.morning_brief !== undefined &&
+			savedBriefJSON !== '' &&
+			JSON.stringify(settings.alerts.morning_brief) !== savedBriefJSON
 	);
 
 	// Request ordering & cancellation to eliminate race conditions on rapid range switches.
@@ -261,6 +266,7 @@
 			const loaded = normalizeSettings(await api.getSettings());
 			settings = loaded;
 			savedSettingsJSON = serializeSettings(loaded);
+			savedBriefJSON = JSON.stringify(loaded.alerts.morning_brief);
 			settingsSaveState = 'idle';
 			settingsSaveError = '';
 		} catch (e) {
@@ -278,9 +284,6 @@
 	}
 
 	function selectTab(tab: TabID) {
-		if (activeTab === 'settings' && tab !== 'settings' && settingsDirty) {
-			void persistSettings({ silent: true });
-		}
 		runViewTransition(() => {
 			activeTab = tab;
 		});
@@ -504,10 +507,6 @@
 
 	async function persistSettings(opts?: { silent?: boolean; force?: boolean }): Promise<boolean> {
 		if (!settings) return false;
-		if (autoSaveTimer !== null) {
-			window.clearTimeout(autoSaveTimer);
-			autoSaveTimer = null;
-		}
 		const payloadJSON = serializeSettings(settings);
 		if (!opts?.force && payloadJSON === savedSettingsJSON) {
 			if (settingsSaveState === 'dirty') settingsSaveState = 'saved';
@@ -532,6 +531,7 @@
 			const saved = normalizeSettings(await api.saveSettings(snapshot));
 			const normalizedJSON = serializeSettings(saved);
 			savedSettingsJSON = normalizedJSON;
+			savedBriefJSON = JSON.stringify(saved.alerts.morning_brief);
 			if (seq === settingsSaveSeq) {
 				settingsSavedAt = new Date().toISOString();
 				// Only overwrite local reactive state if the user didn't continue editing mid-request.
@@ -564,23 +564,21 @@
 		}
 	}
 
-	async function saveSettings(event: SubmitEvent) {
-		event.preventDefault();
+	async function saveSettings(event?: SubmitEvent) {
+		event?.preventDefault();
 		await persistSettings({ silent: false, force: true });
 	}
 
 	function discardSettings() {
 		if (!savedSettingsJSON) return;
-		if (autoSaveTimer !== null) {
-			window.clearTimeout(autoSaveTimer);
-			autoSaveTimer = null;
-		}
-		settings = normalizeSettings(JSON.parse(savedSettingsJSON) as RuntimeSettings);
+		const restored = normalizeSettings(JSON.parse(savedSettingsJSON) as RuntimeSettings);
+		settings = restored;
+		savedBriefJSON = JSON.stringify(restored.alerts.morning_brief);
 		settingsSaveState = 'idle';
 		settingsSaveError = '';
 	}
 
-	// Automatically persist valid settings changes after a brief pause so edits never get lost.
+	// Keep save-state badge synchronized with draft edits without overwriting unsaved experiments.
 	$effect(() => {
 		if (!settings || savedSettingsJSON === '') return;
 		const currentJSON = serializeSettings(settings);
@@ -591,25 +589,10 @@
 			}
 			return;
 		}
-		const validationErr = validateSettingsForSave(settings);
-		if (validationErr) {
-			settingsSaveState = 'error';
-			settingsSaveError = validationErr;
-			return;
-		}
-		settingsSaveError = '';
 		if (!savingSettings) {
 			settingsSaveState = 'dirty';
+			settingsSaveError = '';
 		}
-		const timer = window.setTimeout(() => {
-			autoSaveTimer = null;
-			void persistSettings({ silent: true });
-		}, 650);
-		autoSaveTimer = timer;
-		return () => {
-			window.clearTimeout(timer);
-			if (autoSaveTimer === timer) autoSaveTimer = null;
-		};
 	});
 
 	function addPricingRow(provider?: string, model?: string) {
@@ -637,7 +620,7 @@
 			}
 		];
 		if (!model) newPriceModel = '';
-		flash(`Added ${prov}/${mod} — saving settings…`);
+		flash(`Added ${prov}/${mod} — click Save Settings in the header to persist.`);
 	}
 
 	function removePricingRow(idx: number) {
@@ -835,21 +818,19 @@
 
 	async function sendMorningBrief(fromSettings = false) {
 		try {
-			let briefOverride = undefined;
-			if (fromSettings && settings?.alerts?.morning_brief) {
-				if (settingsDirty) {
-					const ok = await persistSettings({ silent: true });
-					if (!ok) {
-						flash(settingsSaveError || 'Fix invalid settings before sending.', true);
-						return;
-					}
-				}
-				briefOverride = settings.alerts.morning_brief;
-			}
+			const briefOverride =
+				fromSettings && settings?.alerts?.morning_brief
+					? settings.alerts.morning_brief
+					: undefined;
 			const body = await api.sendMorningBrief(briefOverride);
-			flash(
-				`Morning brief sent (${briefOverride?.format ?? settings?.alerts?.morning_brief?.format ?? 'saved'} layout · status: ${body.status ?? 'ok'}).`
-			);
+			const layout = briefOverride?.format ?? settings?.alerts?.morning_brief?.format ?? 'saved';
+			if (briefOverride && briefDirty) {
+				flash(
+					`Sent draft preview (${layout} layout · status: ${body.status ?? 'ok'}). Click Save Settings in the header to persist.`
+				);
+			} else {
+				flash(`Morning brief sent (${layout} layout · status: ${body.status ?? 'ok'}).`);
+			}
 			await loadDashboard(rangeDays);
 		} catch (e) {
 			flash(`Morning brief error: ${e instanceof Error ? e.message : String(e)}`, true);
@@ -959,9 +940,9 @@
 			);
 			observer.observe(chartsHostEl);
 		}
-		const handleBeforeUnload = () => {
-			if (settingsDirty && settings && validateSettingsForSave(settings) === null) {
-				void api.saveSettings(settings, { keepalive: true }).catch(() => {});
+		const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+			if (settingsDirty) {
+				e.preventDefault();
 			}
 		};
 		window.addEventListener('beforeunload', handleBeforeUnload);
@@ -975,7 +956,6 @@
 			cleanupTheme();
 			cleanupTriggers();
 			window.removeEventListener('beforeunload', handleBeforeUnload);
-			if (autoSaveTimer !== null) window.clearTimeout(autoSaveTimer);
 			dashAbort?.abort();
 			tsAbort?.abort();
 			window.clearInterval(tick);
@@ -1001,6 +981,13 @@
 		onRefresh={() => void refreshAll()}
 		onCycleTheme={() => themeState.cycle()}
 		onOpenHistory={() => openHistoryModal()}
+		settingsLoaded={settings !== null}
+		{settingsDirty}
+		settingsSaving={savingSettings}
+		{settingsSaveState}
+		{settingsSavedAt}
+		onSaveSettings={() => void saveSettings()}
+		onDiscardSettings={discardSettings}
 	/>
 
 	<main id="main-content" tabindex="-1" class="mx-auto min-h-[70vh] max-w-[90rem] space-y-4 px-4 py-4 sm:px-6">
@@ -1199,11 +1186,10 @@
 				<SettingsTabComponent
 					bind:settings
 					unpricedModels={dashboard?.unpriced_observed_models ?? []}
-					saving={savingSettings}
 					dirty={settingsDirty}
+					{briefDirty}
 					saveState={settingsSaveState}
 					saveError={settingsSaveError}
-					savedAt={settingsSavedAt}
 					onSave={saveSettings}
 					onDiscard={discardSettings}
 					onSendMorningBrief={() => void sendMorningBrief(true)}

@@ -105,15 +105,107 @@ var telegramMetaKeys = []string{
 	"Morning brief",
 	"Quiet hours",
 	"Status",
+	"Style",
 }
+
+var statusDotPrefixes = []string{"🔴 ", "🟠 ", "🟡 ", "🟢 ", "⚪ "}
 
 func formatTelegramBodyHTML(body string) string {
 	lines := strings.Split(body, "\n")
 	out := make([]string, 0, len(lines))
-	for _, raw := range lines {
-		out = append(out, formatTelegramLineHTML(raw))
+
+	for i := 0; i < len(lines); {
+		trimmed := strings.TrimSpace(lines[i])
+
+		// Group consecutive card lines ("┃ ...") into a Telegram <blockquote> card.
+		if strings.HasPrefix(trimmed, "┃ ") || trimmed == "┃" {
+			var block []string
+			for i < len(lines) {
+				t := strings.TrimSpace(lines[i])
+				if !strings.HasPrefix(t, "┃ ") && t != "┃" {
+					break
+				}
+				inner := strings.TrimPrefix(t, "┃")
+				inner = strings.TrimPrefix(inner, " ")
+				if inner == "" {
+					block = append(block, "")
+				} else {
+					block = append(block, formatTelegramLineHTML(inner))
+				}
+				i++
+			}
+			out = append(out, "<blockquote>"+strings.Join(block, "\n")+"</blockquote>")
+			continue
+		}
+
+		// Group consecutive expandable lines ("▸ ...") into a Telegram <blockquote expandable>.
+		if strings.HasPrefix(trimmed, "▸ ") {
+			var block []string
+			first := true
+			for i < len(lines) {
+				t := strings.TrimSpace(lines[i])
+				if !strings.HasPrefix(t, "▸ ") {
+					break
+				}
+				inner := strings.TrimPrefix(t, "▸ ")
+				if first {
+					first = false
+					if head, tail, ok := strings.Cut(inner, ": "); ok && len(head) <= 28 {
+						block = append(block, "<b>"+html.EscapeString(head)+":</b> "+html.EscapeString(tail))
+					} else {
+						block = append(block, "<b>"+html.EscapeString(inner)+"</b>")
+					}
+				} else {
+					block = append(block, formatTelegramLineHTML(inner))
+				}
+				i++
+			}
+			out = append(out, "<blockquote expandable>"+strings.Join(block, "\n")+"</blockquote>")
+			continue
+		}
+
+		out = append(out, formatTelegramLineHTML(lines[i]))
+		i++
 	}
 	return strings.Join(out, "\n")
+}
+
+func containsColorSquare(s string) bool {
+	return strings.Contains(s, "🟩") ||
+		strings.Contains(s, "🟨") ||
+		strings.Contains(s, "🟧") ||
+		strings.Contains(s, "🟥") ||
+		strings.Contains(s, "⬜")
+}
+
+func formatColorSquareBarLine(indent, trimmed string) string {
+	left, right, hasRight := strings.Cut(trimmed, " · ")
+	fields := strings.Fields(left)
+	if len(fields) >= 2 && containsColorSquare(fields[0]) {
+		// Style 3 (executive): "🟩🟩⬜⬜⬜ Wk  27%"
+		bars := fields[0]
+		rest := strings.TrimSpace(strings.TrimPrefix(left, bars))
+		res := indent + html.EscapeString(bars) + " <code>" + html.EscapeString(rest) + "</code>"
+		if hasRight {
+			res += " · " + html.EscapeString(right)
+		}
+		return res
+	}
+	if len(fields) >= 3 && containsColorSquare(fields[1]) {
+		// Style 1 (color_blocks): "5h 🟥🟥🟥🟥🟥🟥🟥🟥 100%"
+		winLabel := fields[0]
+		bars := fields[1]
+		afterBars := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(left, winLabel)), bars))
+		res := indent + "<code>" + html.EscapeString(winLabel) + "</code> " + html.EscapeString(bars) + " <code>" + html.EscapeString(afterBars) + "</code>"
+		if hasRight {
+			res += " · " + html.EscapeString(right)
+		}
+		return res
+	}
+	if hasRight {
+		return indent + html.EscapeString(left) + " · " + html.EscapeString(right)
+	}
+	return indent + html.EscapeString(trimmed)
 }
 
 func formatTelegramLineHTML(line string) string {
@@ -125,6 +217,11 @@ func formatTelegramLineHTML(line string) string {
 	indent := ""
 	if indentLen > 0 {
 		indent = "  "
+	}
+
+	// Executive summary strip ("📊 🔴 1 capped · 🟢 2 ready").
+	if strings.HasPrefix(trimmed, "📊 ") {
+		return indent + "<b>" + html.EscapeString(trimmed) + "</b>"
 	}
 
 	// Section header lines (provider blocks, overnight digest section).
@@ -140,14 +237,48 @@ func formatTelegramLineHTML(line string) string {
 		return "<blockquote>" + html.EscapeString(trimmed) + "</blockquote>"
 	}
 
-	// Monospace progress bar lines: keep bar + percentage aligned inside <code>,
-	// with trailing metadata cleanly formatted outside.
-	if strings.Contains(trimmed, "[") && strings.Contains(trimmed, "]") &&
-		(strings.Contains(trimmed, "█") || strings.Contains(trimmed, "░")) {
-		if left, right, ok := strings.Cut(trimmed, " · "); ok {
-			return indent + "<code>" + html.EscapeString(left) + "</code> · " + html.EscapeString(right)
+	// Colored emoji square bar lines (Style 1 & Style 3).
+	if containsColorSquare(trimmed) {
+		return formatColorSquareBarLine(indent, trimmed)
+	}
+
+	// Pill bars ("▰"/"▱") or classic bracket bars ("[█░]") with optional leading status dot.
+	if strings.Contains(trimmed, "▰") || strings.Contains(trimmed, "▱") ||
+		(strings.Contains(trimmed, "[") && strings.Contains(trimmed, "]") &&
+			(strings.Contains(trimmed, "█") || strings.Contains(trimmed, "░"))) {
+		dotPrefix := ""
+		rest := trimmed
+		for _, dp := range statusDotPrefixes {
+			if strings.HasPrefix(rest, dp) {
+				dotPrefix = dp
+				rest = strings.TrimPrefix(rest, dp)
+				break
+			}
 		}
-		return indent + "<code>" + html.EscapeString(trimmed) + "</code>"
+		if left, right, ok := strings.Cut(rest, " · "); ok {
+			return indent + dotPrefix + "<code>" + html.EscapeString(left) + "</code> · " + html.EscapeString(right)
+		}
+		return indent + dotPrefix + "<code>" + html.EscapeString(rest) + "</code>"
+	}
+
+	// Traffic-light status-dot lines: either compact quota row ("🔴 5h 100% · ...") or provider header ("🔴 Codex Plus · 5h 100% (3h32m)").
+	for _, dp := range statusDotPrefixes {
+		if strings.HasPrefix(trimmed, dp) {
+			rest := strings.TrimPrefix(trimmed, dp)
+			if strings.HasPrefix(rest, "5h ") || strings.HasPrefix(rest, "Wk ") || strings.HasPrefix(rest, "Mo ") {
+				if left, right, ok := strings.Cut(rest, " · "); ok {
+					return indent + dp + "<code>" + html.EscapeString(left) + "</code> · " + html.EscapeString(right)
+				}
+				return indent + dp + "<code>" + html.EscapeString(rest) + "</code>"
+			}
+			if head, tail, ok := strings.Cut(rest, " · 5h "); ok {
+				if chip, extra, hasParen := strings.Cut(tail, " ("); hasParen {
+					return indent + dp + "<b>" + html.EscapeString(head) + "</b> · <code>5h " + html.EscapeString(chip) + "</code> (" + html.EscapeString(extra)
+				}
+				return indent + dp + "<b>" + html.EscapeString(head) + "</b> · <code>5h " + html.EscapeString(tail) + "</code>"
+			}
+			return indent + dp + "<b>" + html.EscapeString(rest) + "</b>"
+		}
 	}
 
 	// Plan / sub-item lines.

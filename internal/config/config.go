@@ -97,7 +97,7 @@ type MorningBriefConfig struct {
 	ScheduleMode        string   `yaml:"schedule_mode" json:"schedule_mode"` // quiet_end | custom_time
 	CustomTime          string   `yaml:"custom_time" json:"custom_time"`     // HH:MM in Config.Timezone
 	DelayMinutes        int      `yaml:"delay_minutes" json:"delay_minutes"` // 0..180 after quiet_end or custom_time
-	Format              string   `yaml:"format" json:"format"`               // compact | detailed
+	Format              string   `yaml:"format" json:"format"`               // executive | color_blocks | cards | detailed | compact
 	Silent              bool     `yaml:"silent" json:"silent"`
 	MergeOvernight      bool     `yaml:"merge_overnight_alerts" json:"merge_overnight_alerts"`
 	HideInactiveBuckets bool     `yaml:"hide_inactive_buckets" json:"hide_inactive_buckets"`
@@ -215,7 +215,7 @@ func DefaultConfig() *Config {
 				ScheduleMode:        "quiet_end",
 				CustomTime:          "09:00",
 				DelayMinutes:        0,
-				Format:              "compact",
+				Format:              "executive",
 				Silent:              true,
 				MergeOvernight:      true,
 				HideInactiveBuckets: true,
@@ -572,10 +572,12 @@ func (m *MorningBriefConfig) Validate() error {
 
 	fm := strings.ToLower(strings.TrimSpace(m.Format))
 	if fm == "" {
-		fm = "compact"
+		fm = "executive"
 	}
-	if fm != "compact" && fm != "detailed" {
-		return fmt.Errorf("alerts.morning_brief.format %q must be compact or detailed", m.Format)
+	switch fm {
+	case "executive", "color_blocks", "cards", "detailed", "compact":
+	default:
+		return fmt.Errorf("alerts.morning_brief.format %q must be executive, color_blocks, cards, detailed, or compact", m.Format)
 	}
 	m.Format = fm
 

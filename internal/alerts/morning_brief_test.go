@@ -64,7 +64,7 @@ func TestMorningBriefFormattingAndFilters(t *testing.T) {
 	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
 	seedMorningBriefFixtures(t, s, now)
 
-	// Compact default hides unactivated claude-and-gpt-models, shows OpenCode monthly 1w+6d and codex coding hours.
+	// Default style is Style 3 (executive): summary strip, 5-block color meters, collapsible burn plans.
 	title, body, ok := eng.BuildMorningBrief(now, nil, nil)
 	if !ok || !strings.Contains(title, "Morning status") {
 		t.Fatalf("unexpected morning brief title=%q ok=%v", title, ok)
@@ -72,11 +72,44 @@ func TestMorningBriefFormattingAndFilters(t *testing.T) {
 	if strings.Contains(body, "claude-and-gpt-models") {
 		t.Fatalf("expected inactive secondary bucket hidden, got:\n%s", body)
 	}
-	if !strings.Contains(body, "Codex Plus: 5h 60%") || !strings.Contains(body, "coding") {
-		t.Fatalf("expected codex percentages and coding hours, got:\n%s", body)
+	if !strings.Contains(body, "📊 ") || !strings.Contains(body, "Codex Plus · 5h 60%") || !strings.Contains(body, "▸ 📊 Burn Plans & Coding Hours") || !strings.Contains(body, "1w+6d") {
+		t.Fatalf("unexpected default executive brief:\n%s", body)
 	}
-	if !strings.Contains(body, "1w+6d") || !strings.Contains(body, "Mo 2%") {
-		t.Fatalf("expected opencode monthly 1w+6d estimate, got:\n%s", body)
+	execHTML := FormatTelegramHTML("info", "morning_brief", title, body)
+	if !strings.Contains(execHTML, "<blockquote expandable>") || !strings.Contains(execHTML, "<code>Wk") {
+		t.Fatalf("expected expandable blockquote and aligned color bar HTML in executive brief:\n%s", execHTML)
+	}
+
+	// Style 1: color_blocks (8-block emoji meters + expandable per-provider plans).
+	ovColor := cfg.Alerts.MorningBrief
+	ovColor.Format = "color_blocks"
+	_, colorBody, ok := eng.BuildMorningBrief(now, &ovColor, nil)
+	if !ok || !strings.Contains(colorBody, "🟧") || !strings.Contains(colorBody, "▸ Wk plan") {
+		t.Fatalf("unexpected color_blocks brief:\n%s", colorBody)
+	}
+	colorHTML := FormatTelegramHTML("info", "morning_brief", title, colorBody)
+	if !strings.Contains(colorHTML, "<blockquote expandable>") || !strings.Contains(colorHTML, "<code>5h</code>") {
+		t.Fatalf("unexpected color_blocks HTML:\n%s", colorHTML)
+	}
+
+	// Style 2: cards (blockquote provider cards + pill bars).
+	ovCards := cfg.Alerts.MorningBrief
+	ovCards.Format = "cards"
+	_, cardsBody, ok := eng.BuildMorningBrief(now, &ovCards, nil)
+	if !ok || !strings.Contains(cardsBody, "┃ ") || !strings.Contains(cardsBody, "▰") {
+		t.Fatalf("unexpected cards brief:\n%s", cardsBody)
+	}
+	cardsHTML := FormatTelegramHTML("info", "morning_brief", title, cardsBody)
+	if !strings.Contains(cardsHTML, "<blockquote>") || !strings.Contains(cardsHTML, "<code>5h ▰▰▰▰▰▰▱▱▱▱") {
+		t.Fatalf("unexpected cards HTML:\n%s", cardsHTML)
+	}
+
+	// Compact layout hides inactive secondary bucket, shows OpenCode monthly 1w+6d and codex coding hours.
+	ovCompact := cfg.Alerts.MorningBrief
+	ovCompact.Format = "compact"
+	_, compactBody, ok := eng.BuildMorningBrief(now, &ovCompact, nil)
+	if !ok || !strings.Contains(compactBody, "Codex Plus: 5h 60%") || !strings.Contains(compactBody, "coding") || !strings.Contains(compactBody, "1w+6d") || !strings.Contains(compactBody, "Mo 2%") {
+		t.Fatalf("unexpected compact brief:\n%s", compactBody)
 	}
 
 	// Detailed layout + show inactive buckets + provider filter.

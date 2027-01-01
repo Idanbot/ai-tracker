@@ -694,4 +694,22 @@ func TestTelegramRichHTMLFormattingAndDynamicConfig(t *testing.T) {
 	if len(gotChatIDs) != 2 || gotChatIDs[0] != "111" || gotChatIDs[1] != "222" {
 		t.Fatalf("expected dynamic chat_id update [111 222], got %v", gotChatIDs)
 	}
+
+	// Verify all 5 notification styles render valid Telegram HTML.
+	execMsg := FormatTelegramHTML("warning", "threshold_5h_crit", "[Codex] 5h hit", FormatQuotaLine("executive", "5h", 100, "resets in 3h"))
+	if !strings.Contains(execMsg, "🟥🟥🟥🟥🟥 <code>5h 100%</code> · resets in 3h") {
+		t.Fatalf("unexpected executive quota alert HTML:\n%s", execMsg)
+	}
+	cbMsg := FormatTelegramHTML("info", "threshold_weekly_warn", "[Codex] Wk", FormatQuotaLine("color_blocks", "Wk", 82, "18% left"))
+	if !strings.Contains(cbMsg, "<code>Wk</code> 🟧🟧🟧🟧🟧🟧🟧⬜ <code>82%</code> · 18% left") {
+		t.Fatalf("unexpected color_blocks quota alert HTML:\n%s", cbMsg)
+	}
+	cardBody := formatAlertBodyForStyle("cards", []string{
+		FormatQuotaLine("cards", "Wk", 55, "45% left"),
+		"Need: ~2×5h blocks",
+	})
+	cardMsg := FormatTelegramHTML("warning", "weekly_48h_underuse", "[Gemini] Underuse", cardBody)
+	if !strings.Contains(cardMsg, "<blockquote>🟢 <code>Wk ▰▰▰▰▰▰▱▱▱▱  55%</code> · 45% left\n<b>Need:</b> ~2×5h blocks</blockquote>") {
+		t.Fatalf("unexpected cards quota alert HTML:\n%s", cardMsg)
+	}
 }
